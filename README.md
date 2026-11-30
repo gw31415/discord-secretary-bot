@@ -159,15 +159,16 @@ sudo deploy/rustxng-install install        # /opt/rustxng に置いて rustxng.s
 
 ## バックアップと復元
 
-サーバーの外、Cloudflare に毎日置きます。`backup/` の Worker(`discord-secretary-bot-backup`)が、DB のコピーを入れる R2 バケットと、`.env` をまるごと入れたシークレット(`PROD_ENV` / `DEV_ENV`。`MASTER_KEY` も含む)を1つにまとめています。DB と `MASTER_KEY` は片方だけでは役に立たないので、同じ場所から一緒に取り出せるようにしてあります。
+サーバーの外、Cloudflare に毎日置きます。`backup/` の Worker(`discord-secretary-bot-backup`)が、R2 バケットと Secrets Store のシークレットをバインディングで1つにまとめています。DB と `MASTER_KEY` は片方だけでは役に立たないので、同じ Worker から一緒に取り出せるようにしてあります。
 
-- DB: 毎日 04:30 JST に `discord-secretary-bot-backup.timer` が SQLite のオンラインバックアップを取り、gzip して Worker 経由で R2 の `<env>/db/<日時>-<コミット>.db.gz` に置く。90日たったものは R2 が消す
-- `.env`: Worker のシークレット。API からは読めず、Worker だけが読める。毎回のバックアップで、サーバーの `.env` とずれていないかハッシュで確かめ、ずれていれば失敗にする
-- 鍵: アップロード用の `UPLOAD_TOKEN` はサーバーの `/etc/discord-secretary-bot/backup-token`(root のみ)にある。取り出し用の `RESTORE_TOKEN` は誰も持たない乱数で、復元のときだけ一時的に差し替える
+- R2: DB のコピー(`<env>/db/<日時>-<コミット>.db.gz`)と、秘密の値を空にした `.env`(`<env>/env.template`)。毎日 04:30 JST に `discord-secretary-bot-backup.timer` が SQLite のオンラインバックアップを gzip して置く。90日たったコピーは R2 が消す
+- Secrets Store: 各環境の `DISCORD_TOKEN` と `MASTER_KEY`(`discord_secretary_bot_<env>_<キー>`)、アップロード用の `UPLOAD_TOKEN`、取り出し用の `RESTORE_TOKEN`。値は API からは読めず、Worker だけが読める。どのキーを Secrets Store に置くかは `backup/secrets.json` と `deploy/backup` の `ENV_SECRETS` で決める。そこに無いのに TOKEN・KEY・SECRET・PASSWORD を含むキーがあると、R2 に上げずに失敗する
+- 毎回のバックアップで、R2 のテンプレートに Secrets Store の値を入れ直した `.env` がサーバーのものと一致するかをハッシュで確かめ、違えば失敗にする
+- `UPLOAD_TOKEN` はサーバーの `/etc/discord-secretary-bot/backup-token`(root のみ)にもある。`RESTORE_TOKEN` は誰も持たない乱数で、復元のときだけ一時的に差し替える
 
 ```sh
 CLOUDFLARE_ACCOUNT_ID=... deploy/backup install   # 初回だけ(cf にログインしたユーザーで。中で sudo する)
-deploy/backup push      # .env を書き換えたあとに、シークレットを上げ直す
+deploy/backup push      # .env の DISCORD_TOKEN・MASTER_KEY を変えたあとに Secrets Store を更新する
 deploy/backup run       # 今すぐバックアップ
 deploy/backup status    # タイマーと直近の結果
 ```
