@@ -385,8 +385,14 @@ test("without a way to ask, the agent gets no widen hook", async () => {
 });
 
 test("a failed reply says what went wrong: a 4xx points to /settings, a dropped connection asks to wait", () => {
-  assert.equal(replyFailure('401 {"error":"invalid x-api-key"}', "123"), "応答を作れませんでした(LLMのエラー 401)。</settings:123> のキーとモデルを確かめてください。");
-  assert.equal(replyFailure("429 rate limited"), "応答を作れませんでした(LLMのエラー 429)。`/settings` のキーとモデルを確かめてください。");
+  assert.equal(replyFailure('401 {"error":"invalid x-api-key"}', "123", "Claude API"), "応答を作れませんでした(Claude API のエラー 401「invalid x-api-key」)。</settings:123> のキーとモデルを確かめてください。");
+  assert.equal(replyFailure("429 rate limited"), "応答を作れませんでした(LLM のエラー 429「rate limited」)。`/settings` のキーとモデルを確かめてください。");
+  assert.equal(
+    replyFailure('429: {"code":"1113","message":"Insufficient balance or no resource package. Please recharge."}', undefined, "GLM Coding Plan"),
+    "応答を作れませんでした(GLM Coding Plan のエラー 429「Insufficient balance or no resource package. Please recharge.」)。`/settings` のキーとモデルを確かめてください。",
+  );
+  assert.equal(replyFailure('400 {"type":"error","error":{"type":"invalid_request_error","message":"bad model"}}'), "応答を作れませんでした(LLM のエラー 400「bad model」)。`/settings` のキーとモデルを確かめてください。");
+  assert.equal(replyFailure("404"), "応答を作れませんでした(LLM のエラー 404)。`/settings` のキーとモデルを確かめてください。");
   assert.equal(replyFailure("terminated"), "LLMとの通信が切れて答えられませんでした。少し待ってから話しかけてください。");
   assert.equal(replyFailure("unexpected end of JSON"), "応答を作れませんでした。unexpected end of JSON。");
   assert.equal(replyFailure("x".repeat(150)), `応答を作れませんでした。${"x".repeat(100)}…`);
