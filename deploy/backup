@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# Off-site backup on Cloudflare. The Worker in ../backup ties together the R2
+# bucket with the database copies and the secrets holding each .env.
+#
+#   CLOUDFLARE_ACCOUNT_ID=... deploy/backup install
+#                                one-time: R2 bucket, Worker + secrets, units, first backup
+#   deploy/backup push           deploy the Worker and upload both .env as secrets
+#                                (again after editing a .env; needs the cf login and sudo)
+#   deploy/backup run            back up now (what the daily timer runs)
+#   deploy/backup status         recent timer runs
+#   deploy/backup restore <prod|dev> [dir]
+#                                fetch the newest DB and the .env (cf login needed)
+#
+# Restoring is described in README (バックアップと復元).
+set -euo pipefail
+
+ROOT="${BOT_ROOT:-/home/ubuntu/discord-secretary-bot}"
+REPO_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+NODE="${BOT_NODE:-/opt/discord-secretary-bot/node}"
+CONF_DIR=/etc/discord-secretary-bot
+TOKEN_FILE="$CONF_DIR/backup-token"
+CONF_FILE="$CONF_DIR/backup.conf"
+LIBEXEC=/usr/local/libexec/discord-secretary-bot-backup
+UNIT=discord-secretary-bot-backup
+BUCKET=discord-secretary-bot-backup
+WORKER=discord-secretary-bot-backup
+KEEP_DAYS="${BACKUP_KEEP_DAYS:-90}"
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'エラー: %s\n' "$*" >&2; exit 1; }
+
+# Copy one environment's database with SQLite's online backup (safe while the
+# bot runs in WAL mode), gzip it and send it to the Worker.
+upload_db() {
+  local env="$1" dir="$ROOT/$1" tmp commit
+  [[ -f "$dir/data/bot.db" ]] || { say "$env: DB が無いので飛ばします"; return 0; }
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  (cd "$dir" && "$NODE" -e '
+    const Database = require("better-sqlite3");
+    const db = new Database(process.argv[1], { readonly: true, fileMustExist: true });
+    db.backup(process.argv[2]).then(() => db.close(), (e) => { console.error(e); process.exit(1); });
+  ' "$dir/data/bot.db" "$tmp/bot.db")
+  gzip -9 "$tmp/bot.db"
+  commit="$(git -C "$dir" rev-parse HEAD)"
+  curl -fsS --retry 3 -X PUT --data-binary "@$tmp/bot.db.gz" \
+    -H "authorization: Bearer $(cat "$CREDENTIALS_DIRECTORY/token")" \
+    -H 'content-type: application/gzip' \
+    "$BACKUP_URL/db/$env?commit=$commit" | sed "s/^/$env: /"
+}
+
+# The .env lives in the Worker's secrets; warn when the server's copy has changed.
+check_env() {
+  local env="$1" here there
+  here="$(sha256sum "$CREDENTIALS_DIRECTORY/$env-env" | cut -d' ' -f1)"
+  there="$(curl -fsS --retry 3 -H "authorization: Bearer $(cat "$CREDENTIALS_DIRECTORY/token")" \
+    "$BACKUP_URL/env/$env/digest" || echo missing)"
+  if [[ "$here" != "$there" ]]; then
+    say "$env: Cloudflare の .env が古い。deploy/backup push を実行してください" >&2
+    return 1
+  fi
+}
+
+cmd_run() {
+  [[ -n "${CREDENTIALS_DIRECTORY:-}" ]] || exec sudo systemctl start --wait "$UNIT.service"
+  : "${BACKUP_URL:?BACKUP_URL is not set ($CONF_FILE)}"
+  local env failed=0
+  for env in prod dev; do
+    upload_db "$env" || failed=1
+  done
+  for env in prod dev; do
+    check_env "$env" || failed=1
+  done
+  return "$failed"
+}
+
+cf_() { (cd "$REPO_DIR/backup" && CLOUDFLARE_ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID:?set CLOUDFLARE_ACCOUNT_ID}" npx --no-install cf "$@"); }
+
+# Deploy the Worker together with its secrets. RESTORE_TOKEN is fresh and random
+# every time and is not written anywhere.
+cmd_push() {
+  local tmp
+  [[ $EUID -ne 0 ]] || die "push は cf にログインしたユーザーで実行してください (sudo なし)"
+  sudo test -f "$TOKEN_FILE" || die "$TOKEN_FILE が無い。先に sudo deploy/backup install"
+  (cd "$REPO_DIR/backup" && npm ci --no-audit --no-fund --loglevel=error)
+  tmp="$(mktemp)"
+  chmod 600 "$tmp"
+  trap 'rm -f "$tmp"; trap - RETURN' RETURN
+  sudo "$NODE" -e '
+    const fs = require("node:fs");
+    const crypto = require("node:crypto");
+    const [root, token] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({
+      PROD_ENV: fs.readFileSync(root + "/prod/.env", "utf8"),
+      DEV_ENV: fs.readFileSync(root + "/dev/.env", "utf8"),
+      UPLOAD_TOKEN: fs.readFileSync(token, "utf8").trim(),
+      RESTORE_TOKEN: crypto.randomBytes(32).toString("base64url"),
+    }));
+  ' "$ROOT" "$TOKEN_FILE" >"$tmp"
+  cf_ deploy --secrets-file "$tmp"
+}
+
+cmd_install() {
+  [[ $EUID -ne 0 ]] || die "install は cf にログインしたユーザーで実行してください (中で sudo します)"
+  : "${CLOUDFLARE_ACCOUNT_ID:?set CLOUDFLARE_ACCOUNT_ID}"
+  local out url rules
+  sudo install -d -m 0755 "$CONF_DIR"
+  sudo sh -c "test -f '$TOKEN_FILE' || (umask 077 && openssl rand -base64 32 | tr -d '\n' >'$TOKEN_FILE'); chmod 600 '$TOKEN_FILE'"
+
+  say "R2 バケットと Worker を用意します"
+  (cd "$REPO_DIR/backup" && npm ci --no-audit --no-fund --loglevel=error)
+  cf_ r2 buckets get "$BUCKET" >/dev/null 2>&1 || cf_ r2 buckets create --name "$BUCKET" >/dev/null
+  # Replacing lifecycle rules drops any rule left out, so keep the default
+  # multipart-abort rule alongside the expiry.
+  rules="[{\"id\":\"Default Multipart Abort Rule\",\"enabled\":true,\"conditions\":{},\"abortMultipartUploadsTransition\":{\"condition\":{\"type\":\"Age\",\"maxAge\":604800}}},{\"id\":\"expire\",\"enabled\":true,\"conditions\":{\"prefix\":\"\"},\"deleteObjectsTransition\":{\"condition\":{\"type\":\"Age\",\"maxAge\":$((KEEP_DAYS * 86400))}}}]"
+  cf_ r2 buckets lifecycle update "$BUCKET" --force --rules "$rules" >/dev/null
+  # cf prints the deploy log, URL included, on stderr.
+  out="$(cmd_push 2>&1)" || { printf '%s\n' "$out" >&2; die "デプロイに失敗しました"; }
+  printf '%s\n' "$out"
+  url="$(grep -aoE 'https://[A-Za-z0-9.-]+\.workers\.dev' <<<"$out" | head -n1)"
+  [[ -n "$url" ]] || die "デプロイ出力から Worker の URL が取れません。$CONF_FILE に BACKUP_URL=... を書いてください"
+  printf 'BACKUP_URL=%s\n' "$url" | sudo tee "$CONF_FILE" >/dev/null
+  sudo chmod 644 "$CONF_FILE"
+
+  sudo install -m 0755 "$REPO_DIR/deploy/backup" "$LIBEXEC"
+  sudo install -m 0644 "$REPO_DIR/deploy/$UNIT.service" "$REPO_DIR/deploy/$UNIT.timer" /etc/systemd/system/
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now "$UNIT.timer"
+  sudo systemctl start --wait "$UNIT.service" && say "最初のバックアップが済みました ($url)"
+}
+
+# RESTORE_TOKEN only ever holds a random value nobody keeps, except during a
+# restore.
+set_restore_token() {
+  cf_ workers secrets update RESTORE_TOKEN --worker "$WORKER" --type secret_text --text "$1" >/dev/null
+}
+
+# Fetch the newest database copy and the .env of one environment into a
+# directory. Works on a fresh server: it only needs this repository, the cf
+# login and BACKUP_URL.
+cmd_restore() {
+  local env="${1:-}" dir="${2:-}" token auth
+  [[ $env == prod || $env == dev ]] || die "使い方: deploy/backup restore <prod|dev> [保存先]"
+  dir="${dir:-restore-$env}"
+  [[ -n "${BACKUP_URL:-}" || ! -r "$CONF_FILE" ]] || . "$CONF_FILE"
+  : "${BACKUP_URL:?BACKUP_URL=https://discord-secretary-bot-backup.<subdomain>.workers.dev を指定してください}"
+  [[ ! -e "$dir/.env" && ! -e "$dir/data/bot.db" ]] || die "$dir に既に .env か data/bot.db があります"
+  (cd "$REPO_DIR/backup" && npm ci --no-audit --no-fund --loglevel=error)
+  token="$(openssl rand -base64 32 | tr -d '\n')"
+  set_restore_token "$token"
+  trap 'set_restore_token "$(openssl rand -base64 32 | tr -d "\n")"' EXIT
+  auth="authorization: Bearer $token"
+  # The new version takes a moment to reach every location.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    curl -fsS -o /dev/null -H "$auth" "$BACKUP_URL/db/$env" 2>/dev/null && break
+    sleep 3
+  done
+  install -d -m 0700 "$dir" "$dir/data"
+  (umask 077
+    curl -fsS --retry 3 -H "$auth" "$BACKUP_URL/env/$env" >"$dir/.env"
+    curl -fsS --retry 3 -H "$auth" "$BACKUP_URL/db/$env/latest" | gunzip >"$dir/data/bot.db")
+  say "$dir/.env と $dir/data/bot.db に復元しました (どちらも本人のみ読める権限)"
+  say "中身の確認: sqlite3 $dir/data/bot.db 'pragma integrity_check'"
+}
+
+cmd_status() {
+  systemctl list-timers "$UNIT.timer" --no-pager
+  journalctl -u "$UNIT.service" -n 20 --no-pager -o cat
+}
+
+case "${1:-}" in
+  run) cmd_run ;;
+  push) cmd_push ;;
+  install) cmd_install ;;
+  status) cmd_status ;;
+  restore) shift; cmd_restore "$@" ;;
+  *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 64 ;;
+esac
