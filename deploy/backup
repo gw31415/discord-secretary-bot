@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Off-site backup on Cloudflare. The Worker in ../backup ties together the R2
-# bucket with the database copies and the secrets holding each .env.
+# bucket (database copies, each .env with its secret values blanked) and the
+# Secrets Store (DISCORD_TOKEN and MASTER_KEY of each environment).
 #
 #   CLOUDFLARE_ACCOUNT_ID=... deploy/backup install
-#                                one-time: R2 bucket, Worker + secrets, units, first backup
-#   deploy/backup push           deploy the Worker and upload both .env as secrets
+#                                one-time: R2 bucket, secrets, Worker, units, first backup
+#   deploy/backup push           put the secret values in the Secrets Store and deploy
 #                                (again after editing a .env; needs the cf login and sudo)
 #   deploy/backup run            back up now (what the daily timer runs)
 #   deploy/backup status         recent timer runs
@@ -23,11 +24,14 @@ CONF_FILE="$CONF_DIR/backup.conf"
 LIBEXEC=/usr/local/libexec/discord-secretary-bot-backup
 UNIT=discord-secretary-bot-backup
 BUCKET=discord-secretary-bot-backup
-WORKER=discord-secretary-bot-backup
 KEEP_DAYS="${BACKUP_KEEP_DAYS:-90}"
+# .env keys whose values go to the Secrets Store instead of R2. Same list as
+# envSecrets in backup/secrets.json (this copy is what the installed timer uses).
+ENV_SECRETS="DISCORD_TOKEN MASTER_KEY"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'エラー: %s\n' "$*" >&2; exit 1; }
+auth_header() { printf 'authorization: Bearer %s' "$(cat "$CREDENTIALS_DIRECTORY/token")"; }
 
 # Copy one environment's database with SQLite's online backup (safe while the
 # bot runs in WAL mode), gzip it and send it to the Worker.
@@ -43,20 +47,37 @@ upload_db() {
   ' "$dir/data/bot.db" "$tmp/bot.db")
   gzip -9 "$tmp/bot.db"
   commit="$(git -C "$dir" rev-parse HEAD)"
-  curl -fsS --retry 3 -X PUT --data-binary "@$tmp/bot.db.gz" \
-    -H "authorization: Bearer $(cat "$CREDENTIALS_DIRECTORY/token")" \
+  curl -fsS --retry 3 -X PUT --data-binary "@$tmp/bot.db.gz" -H "$(auth_header)" \
     -H 'content-type: application/gzip' \
     "$BACKUP_URL/db/$env?commit=$commit" | sed "s/^/$env: /"
 }
 
-# The .env lives in the Worker's secrets; warn when the server's copy has changed.
-check_env() {
-  local env="$1" here there
+# Send the .env with the secret values blanked (R2), then check that it
+# rebuilds to exactly the server's .env with the Secrets Store values.
+upload_env() {
+  local env="$1" here there tpl
+  tpl="$(mktemp)"
+  trap 'rm -f "$tpl"; trap - RETURN' RETURN
+  "$NODE" -e '
+    const fs = require("node:fs");
+    const secrets = process.argv[2].split(" ");
+    const out = [];
+    for (const line of fs.readFileSync(process.argv[1], "utf8").split("\n")) {
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
+      if (m && secrets.includes(m[1])) out.push(m[1] + "=");
+      else if (m && /TOKEN|KEY|SECRET|PASSWORD/i.test(m[1]) && m[2] !== "") {
+        console.error(m[1] + " looks secret but is not in ENV_SECRETS / secrets.json");
+        process.exit(1);
+      } else out.push(line);
+    }
+    process.stdout.write(out.join("\n"));
+  ' "$CREDENTIALS_DIRECTORY/$env-env" "$ENV_SECRETS" >"$tpl" || return 1
+  curl -fsS --retry 3 -X PUT --data-binary "@$tpl" -H "$(auth_header)" \
+      -H 'content-type: text/plain' "$BACKUP_URL/env/$env/template" | sed "s/^/$env: /"
   here="$(sha256sum "$CREDENTIALS_DIRECTORY/$env-env" | cut -d' ' -f1)"
-  there="$(curl -fsS --retry 3 -H "authorization: Bearer $(cat "$CREDENTIALS_DIRECTORY/token")" \
-    "$BACKUP_URL/env/$env/digest" || echo missing)"
+  there="$(curl -fsS --retry 3 -H "$(auth_header)" "$BACKUP_URL/env/$env/digest" || echo missing)"
   if [[ "$here" != "$there" ]]; then
-    say "$env: Cloudflare の .env が古い。deploy/backup push を実行してください" >&2
+    say "$env: Secrets Store の値がサーバーの .env と違う。deploy/backup push を実行してください" >&2
     return 1
   fi
 }
@@ -67,21 +88,23 @@ cmd_run() {
   local env failed=0
   for env in prod dev; do
     upload_db "$env" || failed=1
-  done
-  for env in prod dev; do
-    check_env "$env" || failed=1
+    upload_env "$env" || failed=1
   done
   return "$failed"
 }
 
 cf_() { (cd "$REPO_DIR/backup" && CLOUDFLARE_ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID:?set CLOUDFLARE_ACCOUNT_ID}" npx --no-install cf "$@"); }
 
-# Deploy the Worker together with its secrets. RESTORE_TOKEN is fresh and random
-# every time and is not written anywhere.
+# Write secret values (a JSON file of suffix -> value) to the Secrets Store.
+sync_secrets() { CLOUDFLARE_ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID:?set CLOUDFLARE_ACCOUNT_ID}" node "$REPO_DIR/backup/sync-secrets.mjs" "$1"; }
+
+# Put DISCORD_TOKEN / MASTER_KEY of both environments, the upload token and a
+# fresh random RESTORE_TOKEN (not written anywhere) in the Secrets Store, then
+# deploy the Worker that binds them.
 cmd_push() {
   local tmp
   [[ $EUID -ne 0 ]] || die "push は cf にログインしたユーザーで実行してください (sudo なし)"
-  sudo test -f "$TOKEN_FILE" || die "$TOKEN_FILE が無い。先に sudo deploy/backup install"
+  sudo test -f "$TOKEN_FILE" || die "$TOKEN_FILE が無い。先に deploy/backup install"
   (cd "$REPO_DIR/backup" && npm ci --no-audit --no-fund --loglevel=error)
   tmp="$(mktemp)"
   chmod 600 "$tmp"
@@ -89,15 +112,26 @@ cmd_push() {
   sudo "$NODE" -e '
     const fs = require("node:fs");
     const crypto = require("node:crypto");
-    const [root, token] = process.argv.slice(1);
-    process.stdout.write(JSON.stringify({
-      PROD_ENV: fs.readFileSync(root + "/prod/.env", "utf8"),
-      DEV_ENV: fs.readFileSync(root + "/dev/.env", "utf8"),
-      UPLOAD_TOKEN: fs.readFileSync(token, "utf8").trim(),
-      RESTORE_TOKEN: crypto.randomBytes(32).toString("base64url"),
-    }));
-  ' "$ROOT" "$TOKEN_FILE" >"$tmp"
-  cf_ deploy --secrets-file "$tmp"
+    const [root, token, layoutPath] = process.argv.slice(1);
+    const layout = JSON.parse(fs.readFileSync(layoutPath, "utf8"));
+    const out = {};
+    for (const env of layout.envs) {
+      const vars = {};
+      for (const line of fs.readFileSync(`${root}/${env}/.env`, "utf8").split("\n")) {
+        const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
+        if (m) vars[m[1]] = m[2];
+      }
+      for (const k of layout.envSecrets) {
+        if (!vars[k]) { console.error(`${env}/.env: ${k} is missing`); process.exit(1); }
+        out[`${env}_${k}`] = vars[k];
+      }
+    }
+    out.UPLOAD_TOKEN = fs.readFileSync(token, "utf8").trim();
+    out.RESTORE_TOKEN = crypto.randomBytes(32).toString("base64url");
+    process.stdout.write(JSON.stringify(out));
+  ' "$ROOT" "$TOKEN_FILE" "$REPO_DIR/backup/secrets.json" >"$tmp"
+  sync_secrets "$tmp"
+  cf_ deploy
 }
 
 cmd_install() {
@@ -107,7 +141,7 @@ cmd_install() {
   sudo install -d -m 0755 "$CONF_DIR"
   sudo sh -c "test -f '$TOKEN_FILE' || (umask 077 && openssl rand -base64 32 | tr -d '\n' >'$TOKEN_FILE'); chmod 600 '$TOKEN_FILE'"
 
-  say "R2 バケットと Worker を用意します"
+  say "R2 バケット、Secrets Store、Worker を用意します"
   (cd "$REPO_DIR/backup" && npm ci --no-audit --no-fund --loglevel=error)
   cf_ r2 buckets get "$BUCKET" >/dev/null 2>&1 || cf_ r2 buckets create --name "$BUCKET" >/dev/null
   # Replacing lifecycle rules drops any rule left out, so keep the default
@@ -132,7 +166,12 @@ cmd_install() {
 # RESTORE_TOKEN only ever holds a random value nobody keeps, except during a
 # restore.
 set_restore_token() {
-  cf_ workers secrets update RESTORE_TOKEN --worker "$WORKER" --type secret_text --text "$1" >/dev/null
+  local f
+  f="$(mktemp)"
+  chmod 600 "$f"
+  printf '{"RESTORE_TOKEN":"%s"}' "$1" >"$f"
+  sync_secrets "$f" >/dev/null
+  rm -f "$f"
 }
 
 # Fetch the newest database copy and the .env of one environment into a
@@ -146,12 +185,12 @@ cmd_restore() {
   : "${BACKUP_URL:?BACKUP_URL=https://discord-secretary-bot-backup.<subdomain>.workers.dev を指定してください}"
   [[ ! -e "$dir/.env" && ! -e "$dir/data/bot.db" ]] || die "$dir に既に .env か data/bot.db があります"
   (cd "$REPO_DIR/backup" && npm ci --no-audit --no-fund --loglevel=error)
-  token="$(openssl rand -base64 32 | tr -d '\n')"
+  token="$(openssl rand -hex 32)"
   set_restore_token "$token"
-  trap 'set_restore_token "$(openssl rand -base64 32 | tr -d "\n")"' EXIT
+  trap 'set_restore_token "$(openssl rand -hex 32)"' EXIT
   auth="authorization: Bearer $token"
-  # The new version takes a moment to reach every location.
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
+  # A changed Secrets Store value takes a moment to reach the Worker.
+  for _ in $(seq 20); do
     curl -fsS -o /dev/null -H "$auth" "$BACKUP_URL/db/$env" 2>/dev/null && break
     sleep 3
   done
@@ -174,5 +213,5 @@ case "${1:-}" in
   install) cmd_install ;;
   status) cmd_status ;;
   restore) shift; cmd_restore "$@" ;;
-  *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 64 ;;
+  *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 64 ;;
 esac
