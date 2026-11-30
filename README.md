@@ -156,3 +156,31 @@ sudo deploy/rustxng-install install        # /opt/rustxng に置いて rustxng.s
 ```
 
 使う環境の `.env` に `RUSTXNG_URL=http://127.0.0.1:8888` と `RUSTXNG_USERS=<DiscordユーザーID>` を足して、Bot を再起動します。
+
+## バックアップと復元
+
+サーバーの外、Cloudflare に毎日置きます。`backup/` の Worker(`discord-secretary-bot-backup`)が、DB のコピーを入れる R2 バケットと、`.env` をまるごと入れたシークレット(`PROD_ENV` / `DEV_ENV`。`MASTER_KEY` も含む)を1つにまとめています。DB と `MASTER_KEY` は片方だけでは役に立たないので、同じ場所から一緒に取り出せるようにしてあります。
+
+- DB: 毎日 04:30 JST に `discord-secretary-bot-backup.timer` が SQLite のオンラインバックアップを取り、gzip して Worker 経由で R2 の `<env>/db/<日時>-<コミット>.db.gz` に置く。90日たったものは R2 が消す
+- `.env`: Worker のシークレット。API からは読めず、Worker だけが読める。毎回のバックアップで、サーバーの `.env` とずれていないかハッシュで確かめ、ずれていれば失敗にする
+- 鍵: アップロード用の `UPLOAD_TOKEN` はサーバーの `/etc/discord-secretary-bot/backup-token`(root のみ)にある。取り出し用の `RESTORE_TOKEN` は誰も持たない乱数で、復元のときだけ一時的に差し替える
+
+```sh
+CLOUDFLARE_ACCOUNT_ID=... deploy/backup install   # 初回だけ(cf にログインしたユーザーで。中で sudo する)
+deploy/backup push      # .env を書き換えたあとに、シークレットを上げ直す
+deploy/backup run       # 今すぐバックアップ
+deploy/backup status    # タイマーと直近の結果
+```
+
+### 復元
+
+サーバーが無くなっても、このリポジトリと Cloudflare のログインだけで戻せます。
+
+```sh
+git clone https://github.com/gw31415/discord-secretary-bot && cd discord-secretary-bot
+cf auth login
+export CLOUDFLARE_ACCOUNT_ID=... BACKUP_URL=https://discord-secretary-bot-backup.<subdomain>.workers.dev
+deploy/backup restore prod ./restore-prod   # 最新の DB と .env を取り出す(dev も同じ)
+```
+
+`restore-prod/.env` と `restore-prod/data/bot.db` を `~/discord-secretary-bot/prod/` に置き、`.env` を root 所有の 0600 にしてから `botctl install` します。古い日付の DB が要るときは、`cf r2 objects list` で名前を探して `cf r2 objects get` で取り出せます(gzip を解く)。
