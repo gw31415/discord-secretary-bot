@@ -143,7 +143,16 @@ npm test        # テスト
 botctl status | dev [branch] | promote | rollback | logs prod|dev [n] | install
 ```
 
-それぞれ専用のユーザー(`secretary-prod` / `secretary-dev`)で動きます。`.env` は root だけが読めるファイルにしてあり、systemd が起動のときに読んで環境変数として渡します。Bot からは `.env` も、もう一方の環境も、ホームのほかのファイルも見えません。`.env` を作り直したときは `botctl install` をもう一度実行してください。
+置き場所(ホーム直下には何も置かない):
+
+| もの | 場所 |
+|---|---|
+| コード(環境ごとの clone。消しても clone し直せる) | `~/.local/share/discord-secretary-bot/{prod,dev}` |
+| DB(`bot.db`)と本番更新前のコピー(`backups/`、新しい 10 個だけ残す) | `~/.local/state/discord-secretary-bot/{prod,dev}` |
+| 本番で動かしたコミットの履歴(`rollback` が使う) | `~/.local/state/discord-secretary-bot/prod-history` |
+| `.env` | `/etc/discord-secretary-bot/{prod,dev}.env`(root:root 600) |
+
+それぞれ専用のユーザー(`secretary-prod` / `secretary-dev`)で動きます。`.env` は root だけが読めるファイルにしてあり、systemd が起動のときに読んで環境変数として渡します。`DB_PATH` は unit が渡すので `.env` には書きません。Bot からは `.env` も、もう一方の環境も、ホームのほかのファイルも見えず、書けるのは自分の環境の state だけです。`.env` を作り直したときは `botctl install` をもう一度実行してください。botctl の node は mise の node を使い(`BOT_NODE` で変更可)、`install` のときに unit 用の `/opt/discord-secretary-bot/node` へ写します。
 
 ### RustXNG
 
@@ -184,4 +193,4 @@ export CLOUDFLARE_ACCOUNT_ID=... BACKUP_URL=https://discord-secretary-bot-backup
 deploy/backup restore prod ./restore-prod   # 最新の DB と .env を取り出す(dev も同じ)
 ```
 
-`restore-prod/.env` と `restore-prod/data/bot.db` を `~/discord-secretary-bot/prod/` に置き、`.env` を root 所有の 0600 にしてから `botctl install` します。古い日付の DB が要るときは、`cf r2 objects list` で名前を探して `cf r2 objects get` で取り出せます(gzip を解く)。
+`restore-prod/.env` を `/etc/discord-secretary-bot/prod.env` に、`restore-prod/data/bot.db` を `~/.local/state/discord-secretary-bot/prod/bot.db` に置いてから `botctl install` します(`.env` を root 所有の 0600 にし、`DB_PATH` の行があれば消します)。古い日付の DB が要るときは、`cf r2 objects list` で名前を探して `cf r2 objects get` で取り出せます(gzip を解く)。
