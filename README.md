@@ -156,15 +156,18 @@ botctl status | dev [branch] | promote | rollback | logs prod|dev [n] | install
 
 ### RustXNG
 
-Webツールの RustXNG は、同じサーバーの `127.0.0.1:8888` で動かします(外には公開しない)。取得と実行は別のユーザーです。取得は `rustxng-build`(sudo なし、`/var/lib/rustxng-build` だけに書ける)、実行は `rustxng`(バイナリと設定を書き換えられない)が行います。上流のソース(github.com/sahenjp/RustXNG)は 2026-12 から 404 なので、公開されているコンテナイメージ `ghcr.io/sahenjp/rustxng` からバイナリだけを取り出します(各レイヤーをマニフェストのダイジェストで検証)。
+Webツールの RustXNG は、同じサーバーの `127.0.0.1:8888` で動かします(外には公開しない)。ソースは非公開フォーク [gw31415/RustXNG](https://github.com/gw31415/RustXNG) の `main` です。上流(sahenjp/RustXNG)は消えており、0.27 以降は既定で使えるエンジンを大きく減らしているため、`main` は 0.26.0 に固定し、上流からは良い変更だけを取り込みます(フォークの `FORK.md`)。
+
+ビルドと実行は別のユーザーです。ビルドは `rustxng-build`(sudo なし、`/var/lib/rustxng-build` だけに書ける)、実行は `rustxng`(バイナリと設定を書き換えられない)が行います。フォークは非公開なので、デプロイする人が clone しておき、`build` はそこから `git archive` で渡します。
 
 ```sh
-sudo deploy/rustxng-install users          # ユーザーを作る(初回だけ)
-sudo deploy/rustxng-install fetch 0.31.2   # rustxng-build でバイナリを取得する
-sudo deploy/rustxng-install install        # /opt/rustxng に置いて rustxng.service を起動する
+git clone https://github.com/gw31415/RustXNG.git ~/.local/share/rustxng   # 初回だけ。以後は git pull
+sudo deploy/rustxng-install users                               # ユーザーを作る(初回だけ)
+sudo deploy/rustxng-install build ~/.local/share/rustxng main   # rustxng-build でビルドする
+sudo deploy/rustxng-install install                             # /opt/rustxng に置いて rustxng.service を起動する
 ```
 
-プロファイルは `full`(unit で指定)です。`deploy/rustxng.toml` で 0.26 のときの User-Agent に戻し、Bing・Seznam を有効にしています。DuckDuckGo はこのサーバーからだと CAPTCHA になるので、同じサーバーの squid(`127.0.0.1:3128`、親は家の Raspberry Pi。dotfiles の `oci/squid`)を経由させます。Brave・Qwant・Yandex など、家の回線からでも CAPTCHA やアクセス拒否しか返らないエンジンは外したままです。
+`deploy/rustxng.toml` で、このサーバーから使えないエンジン(Google・Brave・Qwant など)を外し、DuckDuckGo だけを同じサーバーの squid(`127.0.0.1:3128`、親は家の Raspberry Pi。dotfiles の `oci/squid`)経由にしています。
 
 使う環境の `.env` に `RUSTXNG_URL=http://127.0.0.1:8888` と `RUSTXNG_USERS=<DiscordユーザーID>` を足して、Bot を再起動します。
 

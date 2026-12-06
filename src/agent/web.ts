@@ -217,7 +217,7 @@ function tavilyService(apiKey: string, fetchImpl: typeof fetch): WebService {
 
 // --- RustXNG ----------------------------------------------------------------
 
-// RustXNG (github.com/sahenjp/RustXNG) answers SearXNG's /search?format=json. It has no
+// RustXNG (github.com/gw31415/RustXNG, a fork of sahenjp/RustXNG) answers SearXNG's /search?format=json. It has no
 // endpoint that reads a given URL, so instead of web_fetch its search can bring the text
 // of its top pages, which it fetches itself from public addresses only.
 

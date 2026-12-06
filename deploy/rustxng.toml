@@ -1,5 +1,5 @@
 # Overrides merged onto the settings built into RustXNG (gw31415/RustXNG main, 0.26 based).
-# An [[engines]] entry replaces the built-in one of the same name, so it repeats `engine`.
+# An [[engines]] entry replaces the built-in one of the same name, so it repeats its fields.
 [server]
 bind_address = "127.0.0.1"
 port = 8888
@@ -14,10 +14,200 @@ SearxEngineCaptcha = 1800
 
 # DuckDuckGo answers with a CAPTCHA from this server but works through the home connection:
 # it goes through the squid on 127.0.0.1:3128, whose parent is the Raspberry Pi at home
-# (dotfiles oci/squid). Only the engines listed with `proxy` use it; the Pi Zero is slow.
+# (dotfiles oci/squid). Only engines listed with `proxy` use it; the Pi Zero is slow and
+# times out when every engine goes through it.
 [[engines]]
 name = "duckduckgo"
 engine = "duckduckgo"
 shortcut = "ddg"
 categories = ["general", "web"]
 proxy = "http://127.0.0.1:3128"
+
+
+# Off: checked on 2026-12-06 with real queries, from this server and through the home
+# connection. They answer only with "access denied", a CAPTCHA or 429, return nothing,
+# or fail on every request (yahoo, tonline, startpage, currency_convert).
+
+[[engines]]
+name = "google"
+engine = "google"
+shortcut = "go"
+categories = ["general", "web"]
+disabled = true
+
+[[engines]]
+name = "startpage"
+engine = "startpage"
+shortcut = "sp"
+categories = ["general", "web"]
+paging = true
+time_range_support = true
+safesearch = true
+disabled = true
+
+[[engines]]
+name = "brave"
+engine = "brave"
+shortcut = "brave"
+categories = ["general", "web"]
+disabled = true
+
+[[engines]]
+name = "qwant"
+engine = "qwant"
+shortcut = "qw"
+categories = ["general", "web"]
+paging = true
+safesearch = true
+disabled = true
+
+[[engines]]
+name = "mojeek"
+engine = "mojeek"
+shortcut = "mjk"
+categories = ["general", "web"]
+disabled = true
+
+[[engines]]
+name = "yandex"
+engine = "yandex"
+shortcut = "yd"
+categories = ["general"]
+paging = true
+time_range_support = true
+disabled = true
+
+[[engines]]
+name = "yep"
+engine = "yep"
+shortcut = "yep"
+categories = ["general"]
+disabled = true
+
+[[engines]]
+name = "dogpile"
+engine = "dogpile"
+shortcut = "dp"
+categories = ["general"]
+paging = true
+safesearch = true
+disabled = true
+
+[[engines]]
+name = "swisscows"
+engine = "swisscows"
+shortcut = "sw"
+categories = ["general"]
+paging = true
+time_range_support = true
+disabled = true
+
+[[engines]]
+name = "andisearch"
+engine = "andisearch"
+shortcut = "andi"
+categories = ["general"]
+disabled = true
+
+[[engines]]
+name = "findborg"
+engine = "findborg"
+shortcut = "fbg"
+categories = ["general"]
+time_range_support = true
+disabled = true
+
+[[engines]]
+name = "fireball"
+engine = "fireball"
+shortcut = "fb"
+categories = ["general"]
+safesearch = true
+disabled = true
+
+[[engines]]
+name = "tusksearch"
+engine = "tusksearch"
+shortcut = "tsk"
+categories = ["general"]
+paging = true
+disabled = true
+
+[[engines]]
+name = "neosearch"
+engine = "neosearch"
+shortcut = "neo"
+categories = ["general"]
+disabled = true
+
+[[engines]]
+name = "luxxle"
+engine = "luxxle"
+shortcut = "lx"
+categories = ["general"]
+safesearch = true
+disabled = true
+
+[[engines]]
+name = "searchmysite"
+engine = "xpath"
+shortcut = "sms"
+categories = ["general", "blogs"]
+paging = true
+search_url = "https://searchmysite.net/search/?q={query}&page={pageno}"
+results_xpath = "//div[contains(@class,'search-result')]"
+url_xpath = ".//a[contains(@class,'result-link')]/@href"
+title_xpath = ".//span[contains(@class,'result-title-txt')]/text()"
+content_xpath = "./p[@id='result-hightlight']"
+disabled = true
+
+[[engines]]
+name = "duckduckgo_web"
+engine = "duckduckgo_web"
+shortcut = "ddgb"
+categories = ["general", "web"]
+paging = true
+disabled = true
+
+[[engines]]
+name = "yahoo"
+engine = "yahoo"
+shortcut = "yh"
+categories = ["general", "web"]
+paging = true
+time_range_support = true
+disabled = true
+
+[[engines]]
+name = "tonline"
+engine = "tonline"
+shortcut = "ton"
+categories = ["general"]
+paging = true
+time_range_support = true
+disabled = true
+
+[[engines]]
+name = "erowid"
+engine = "xpath"
+shortcut = "ew"
+paging = true
+search_url = "https://www.erowid.org/search.php?q={query}&s={pageno}"
+url_xpath = "//dl[@class=\"results-list\"]/dt[@class=\"result-title\"]/a/@href"
+title_xpath = "//dl[@class=\"results-list\"]/dt[@class=\"result-title\"]/a/text()"
+content_xpath = "//dl[@class=\"results-list\"]/dd[@class=\"result-details\"]"
+first_page_num = 0
+disabled = true
+
+[[engines]]
+name = "dictzone"
+engine = "dictzone"
+categories = ["general", "translate"]
+disabled = true
+
+[[engines]]
+name = "currency_convert"
+engine = "currency_convert"
+shortcut = "cc"
+categories = ["currency", "general"]
+disabled = true
