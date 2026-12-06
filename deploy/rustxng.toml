@@ -10,6 +10,12 @@ image_proxy = false
 # 0.31 sends a User-Agent naming RustXNG by default; 0.26 sent a browser's. Back to 0.26.
 identified_ua = false
 
+[search.suspended_times]
+# An engine that answers with a CAPTCHA is skipped for a day by default. DuckDuckGo, through
+# the home connection, does that for a while after a burst of queries and then answers again,
+# so it is retried after 30 minutes instead.
+SearxEngineCaptcha = 1800
+
 # Engines, checked from this server with real queries on 2026-12-06 (0.31.2).
 # - Google and Startpage are no longer in RustXNG (removed upstream after 0.26).
 # - Brave, Qwant, Yandex, Mojeek, Yep, Dogpile, Swisscows, Andisearch, Findborg, Fireball,
