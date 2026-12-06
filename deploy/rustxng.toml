@@ -1,4 +1,5 @@
-# Overrides merged onto the settings built into RustXNG (gw31415/RustXNG main, 0.26 based).
+# Overrides merged onto the settings built into RustXNG (gw31415/RustXNG main: upstream with the
+# nerfs since 0.26.0 taken out, so the built-in engine list is the one 0.26.0 had).
 # An [[engines]] entry replaces the built-in one of the same name, so it repeats its fields.
 [server]
 bind_address = "127.0.0.1"
@@ -27,23 +28,6 @@ proxy = "http://127.0.0.1:3128"
 # Off: checked on 2026-12-06 with real queries, from this server and through the home
 # connection. They answer only with "access denied", a CAPTCHA or 429, return nothing,
 # or fail on every request (yahoo, tonline, startpage, currency_convert).
-
-[[engines]]
-name = "google"
-engine = "google"
-shortcut = "go"
-categories = ["general", "web"]
-disabled = true
-
-[[engines]]
-name = "startpage"
-engine = "startpage"
-shortcut = "sp"
-categories = ["general", "web"]
-paging = true
-time_range_support = true
-safesearch = true
-disabled = true
 
 [[engines]]
 name = "brave"
@@ -174,15 +158,6 @@ name = "yahoo"
 engine = "yahoo"
 shortcut = "yh"
 categories = ["general", "web"]
-paging = true
-time_range_support = true
-disabled = true
-
-[[engines]]
-name = "tonline"
-engine = "tonline"
-shortcut = "ton"
-categories = ["general"]
 paging = true
 time_range_support = true
 disabled = true

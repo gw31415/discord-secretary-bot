@@ -156,7 +156,7 @@ botctl status | dev [branch] | promote | rollback | logs prod|dev [n] | install
 
 ### RustXNG
 
-Webツールの RustXNG は、同じサーバーの `127.0.0.1:8888` で動かします(外には公開しない)。ソースは非公開フォーク [gw31415/RustXNG](https://github.com/gw31415/RustXNG) の `main` です。上流(sahenjp/RustXNG)は消えており、0.27 以降は既定で使えるエンジンを大きく減らしているため、`main` は 0.26.0 に固定し、上流からは良い変更だけを取り込みます(フォークの `FORK.md`)。
+Webツールの RustXNG は、同じサーバーの `127.0.0.1:8888` で動かします(外には公開しない)。ソースは非公開フォーク [gw31415/RustXNG](https://github.com/gw31415/RustXNG) の `main` です。上流(sahenjp/RustXNG)は消えており、0.27 以降は既定で使えるエンジンを大きく減らしているため、`main` は上流の最新から、その弱体化(エンジンの無効化・識別用 User-Agent の既定化)だけを戻したものです(手順はフォークの `FORK.md`)。
 
 ビルドと実行は別のユーザーです。ビルドは `rustxng-build`(sudo なし、`/var/lib/rustxng-build` だけに書ける)、実行は `rustxng`(バイナリと設定を書き換えられない)が行います。フォークは非公開なので、デプロイする人が clone しておき、`build` はそこから `git archive` で渡します。
 

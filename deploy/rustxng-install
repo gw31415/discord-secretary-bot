@@ -6,7 +6,7 @@
 #   sudo deploy/rustxng-install install                              # copy the binary and start the service
 #
 # The source is the private fork github.com/gw31415/RustXNG (upstream sahenjp/RustXNG is gone).
-# Its main is pinned to v0.26.0 plus what was taken from upstream; see FORK.md there. The
+# Its main is upstream with the changes that weakened it since v0.26.0 taken out (FORK.md). The
 # deploying user clones it (root and the build user have no GitHub credentials), and `build`
 # copies the given ref out of that clone with git archive.
 #
