@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# Fetches RustXNG and installs it as the rustxng service.
+# Builds RustXNG and installs it as the rustxng service.
 #
-#   sudo deploy/rustxng-install users         # create the two users (once)
-#   sudo deploy/rustxng-install fetch 0.31.2  # fetch the release binary as rustxng-build
-#   sudo deploy/rustxng-install install       # copy the binary and start the service
+#   sudo deploy/rustxng-install users                                # create the two users (once)
+#   sudo deploy/rustxng-install build ~/.local/share/rustxng main    # build as rustxng-build
+#   sudo deploy/rustxng-install install                              # copy the binary and start the service
 #
-# The source repository (github.com/sahenjp/RustXNG, moved to RustXNG/RustXNG) answers
-# 404 since 2026-12, so the binary is taken from the project's published container image
-# (ghcr.io/sahenjp/rustxng): each layer is checked against the digest in its manifest and
-# only usr/local/bin/rustxng is kept.
+# The source is the private fork github.com/gw31415/RustXNG (upstream sahenjp/RustXNG is gone).
+# Its main is pinned to v0.26.0 plus what was taken from upstream; see FORK.md there. The
+# deploying user clones it (root and the build user have no GitHub credentials), and `build`
+# copies the given ref out of that clone with git archive.
 #
-# The fetch and the service run as different users, neither of them the deploying user:
-# - rustxng-build downloads and unpacks. It gets no sudo and no access to anything
-#   else; it can only write /var/lib/rustxng-build.
+# The build and the service run as different users, neither of them the deploying user:
+# - rustxng-build owns the toolchain, the source and the build. Building runs other
+#   people's code (build scripts, proc macros), so it gets no sudo and no access to
+#   anything else; it can only write /var/lib/rustxng-build.
 # - rustxng runs the service. It cannot write its binary or settings (root-owned in
 #   /opt/rustxng), and cannot read the build user's home.
 set -euo pipefail
@@ -21,7 +22,6 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 BUILD_USER=rustxng-build
 BUILD_HOME=/var/lib/rustxng-build
 RUN_USER=rustxng
-IMAGE=sahenjp/rustxng
 PREFIX=/opt/rustxng
 
 [[ $EUID -eq 0 ]] || { echo "root で実行してください(sudo)" >&2; exit 1; }
@@ -34,34 +34,24 @@ case "${1:-}" in
     chmod 700 "$BUILD_HOME"
     id "$RUN_USER" &>/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$RUN_USER"
     ;;
-  fetch)
-    version="${2:?バージョンを指定してください(例 0.31.2)}"
-    case "$(uname -m)" in
-      aarch64) arch=arm64 ;;
-      x86_64) arch=amd64 ;;
-      *) echo "未対応のアーキテクチャです: $(uname -m)" >&2; exit 1 ;;
-    esac
-    as_builder "set -euo pipefail
-      rm -rf fetch && mkdir fetch && cd fetch
-      token=\$(curl -fsS 'https://ghcr.io/token?scope=repository:$IMAGE:pull' | jq -r .token)
-      get() { curl -fsSL -H \"Authorization: Bearer \$token\" -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json' \"https://ghcr.io/v2/$IMAGE/\$1\"; }
-      digest=\$(get manifests/$version | jq -r '.manifests[] | select(.platform.os == \"linux\" and .platform.architecture == \"$arch\") | .digest')
-      [[ -n \$digest ]] || { echo '$version の $arch 版が見つかりません' >&2; exit 1; }
-      get manifests/\$digest > manifest.json
-      mkdir root
-      for layer in \$(jq -r '.layers[].digest' manifest.json); do
-        get blobs/\$layer > layer.tar.gz
-        echo \"\${layer#sha256:}  layer.tar.gz\" | sha256sum -c --quiet
-        if tar -tzf layer.tar.gz | grep -qx usr/local/bin/rustxng; then
-          tar -xzf layer.tar.gz -C root --no-same-owner --no-same-permissions usr/local/bin/rustxng
-        fi
-      done
-      install -m 755 root/usr/local/bin/rustxng \$HOME/rustxng
-      \$HOME/rustxng --version"
+  build)
+    clone="${2:?フォークの clone を指定してください(例 ~/.local/share/rustxng)}"
+    ref="${3:-main}"
+    rev=$(git -c safe.directory="$clone" -C "$clone" rev-parse --verify "$ref^{commit}")
+    if ! as_builder 'command -v cargo' &>/dev/null; then
+      as_builder 'curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path'
+    fi
+    as_builder 'rm -rf src && mkdir src'
+    git -c safe.directory="$clone" -C "$clone" archive "$rev" | sudo -u "$BUILD_USER" tar -x -C "$BUILD_HOME/src"
+    echo "$rev" | sudo -u "$BUILD_USER" tee "$BUILD_HOME/src/.rev" >/dev/null
+    as_builder "set -e
+      export PATH=\$HOME/.cargo/bin:\$PATH
+      cd src && cargo build --release --locked"
+    echo "built $rev"
     ;;
   install)
-    built="$BUILD_HOME/rustxng"
-    [[ -x $built ]] || { echo "$built がありません。先に fetch を実行してください" >&2; exit 1; }
+    built="$BUILD_HOME/src/target/release/rustxng"
+    [[ -x $built ]] || { echo "$built がありません。先に build を実行してください" >&2; exit 1; }
     install -d -o root -g root -m 755 "$PREFIX"
     install -o root -g root -m 755 "$built" "$PREFIX/rustxng"
     install -o root -g root -m 644 "$HERE/rustxng.toml" "$PREFIX/settings.toml"
@@ -72,7 +62,7 @@ case "${1:-}" in
     "$PREFIX/rustxng" --version || true
     ;;
   *)
-    echo "使い方: $0 users | fetch <version> | install" >&2
+    echo "使い方: $0 users | build <clone> [ref] | install" >&2
     exit 2
     ;;
 esac

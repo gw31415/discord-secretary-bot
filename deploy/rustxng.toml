@@ -1,14 +1,10 @@
-# Overrides merged onto RustXNG's built-in settings and the `full` profile
-# (rustxng.service passes --profile full).
+# Overrides merged onto the settings built into RustXNG (gw31415/RustXNG main, 0.26 based).
+# An [[engines]] entry replaces the built-in one of the same name, so it repeats `engine`.
 [server]
 bind_address = "127.0.0.1"
 port = 8888
 # The bot reads JSON only; the HTML pages and image proxy are not needed.
 image_proxy = false
-
-[outgoing]
-# 0.31 sends a User-Agent naming RustXNG by default; 0.26 sent a browser's. Back to 0.26.
-identified_ua = false
 
 [search.suspended_times]
 # An engine that answers with a CAPTCHA is skipped for a day by default. DuckDuckGo, through
@@ -16,34 +12,12 @@ identified_ua = false
 # so it is retried after 30 minutes instead.
 SearxEngineCaptcha = 1800
 
-# Engines, checked from this server with real queries on 2026-12-06 (0.31.2).
-# - Google and Startpage are no longer in RustXNG (removed upstream after 0.26).
-# - Brave, Qwant, Yandex, Mojeek, Yep, Dogpile, Swisscows, Andisearch, Findborg, Fireball,
-#   Tusksearch, Neosearch and Searchmysite answer only with a CAPTCHA, "access denied" or
-#   429, from this server and through the home connection alike. They stay off.
-# - DuckDuckGo answers with a CAPTCHA here but works through the home connection: it goes
-#   through the squid on 127.0.0.1:3128, whose parent is the Raspberry Pi at home
-#   (dotfiles oci/squid). Only this engine uses it; the Pi Zero is slow.
-# - Bing answers. Upstream leaves it off pending its terms; it is turned back on here.
-# - Seznam was on in 0.26 and answers again; it is turned back on.
-# - Yahoo (search.yahoo.com) fails on every request, also through the home connection.
-[[engines]]
-name = "bing"
-disabled = false
-
-[[engines]]
-name = "bing Japan"
-disabled = false
-
+# DuckDuckGo answers with a CAPTCHA from this server but works through the home connection:
+# it goes through the squid on 127.0.0.1:3128, whose parent is the Raspberry Pi at home
+# (dotfiles oci/squid). Only the engines listed with `proxy` use it; the Pi Zero is slow.
 [[engines]]
 name = "duckduckgo"
-disabled = false
+engine = "duckduckgo"
+shortcut = "ddg"
+categories = ["general", "web"]
 proxy = "http://127.0.0.1:3128"
-
-[[engines]]
-name = "seznam"
-disabled = false
-
-[[engines]]
-name = "yahoo"
-disabled = true

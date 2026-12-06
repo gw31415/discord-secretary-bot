@@ -1,6 +1,6 @@
 # RustXNG, the self-hosted metasearch engine behind the bot's "RustXNG" web tool.
 # It listens on 127.0.0.1 only: the bot reaches it there, nothing outside does.
-# It runs as rustxng, which is not the user that fetches it (rustxng-build) and cannot
+# It runs as rustxng, which is not the user that builds it (rustxng-build) and cannot
 # write its binary or settings in /opt/rustxng. deploy/rustxng-install sets this up.
 [Unit]
 Description=RustXNG metasearch for discord-secretary-bot
@@ -12,7 +12,7 @@ Type=simple
 User=rustxng
 Group=rustxng
 WorkingDirectory=/opt/rustxng
-ExecStart=/opt/rustxng/rustxng --profile full --config /opt/rustxng/settings.toml
+ExecStart=/opt/rustxng/rustxng --config /opt/rustxng/settings.toml
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=true
