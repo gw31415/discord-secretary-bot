@@ -186,6 +186,8 @@ const wasmPanel = new WasmPanel({ api: client.api, registry: wasm, log });
 const conversations = new Conversations({
   store,
   selfId: () => selfId,
+  selfRoleIds: (guildId) =>
+    new Set([...(caches.get(guildId)?.raw?.roles.values() ?? [])].filter((r) => r.tags?.bot_id === selfId).map((r) => r.id)),
   botName: () => botName,
   now: () => Date.now(),
   webSearch: process.env.WEB_SEARCH !== "off",

@@ -21,7 +21,7 @@ function message(id: string, author: string, content: string, extra: Partial<API
 
 const mention = { id: SELF, username: "bot", discriminator: "0", global_name: null, avatar: null };
 
-function setup(opts: { judge?: { addressed: boolean; confidence: number }; respond?: ConversationDeps["respond"] } = {}) {
+function setup(opts: { judge?: { addressed: boolean; confidence: number }; respond?: ConversationDeps["respond"]; selfRoleIds?: ConversationDeps["selfRoleIds"] } = {}) {
   const store = new Store(":memory:", randomBytes(32));
   for (const user of ["1", "2"]) {
     store.setApiKey(user, "anthropic", `sk-ant-key-for-${user}`);
@@ -37,6 +37,7 @@ function setup(opts: { judge?: { addressed: boolean; confidence: number }; respo
   const deps: ConversationDeps = {
     store, webSearch: false,
     selfId: () => SELF, botName: () => "bot", now: () => now,
+    ...(opts.selfRoleIds ? { selfRoleIds: opts.selfRoleIds } : {}),
     fetchBefore: async () => [],
     sendReply: async (_c, _r, content, files) => {
       replies.push(content);
@@ -71,6 +72,19 @@ test("a mention wakes the bot and replies with the speaker's key", async () => {
   assert.deepEqual(t.replies, ["answer"]);
   assert.equal(t.responded[0]!.apiKey, "sk-ant-key-for-1");
   assert.equal(t.store.getConversation("10")!.startedBy, "1");
+});
+
+test("a mention of the bot's own role counts as a mention", async () => {
+  const t = setup({ selfRoleIds: (guildId) => new Set(guildId === "100" ? ["555"] : []) });
+  await t.conv.handle(message("1", "1", "<@&555> hi", { mention_roles: ["555"] }));
+  assert.deepEqual(t.replies, ["answer"]);
+  assert.deepEqual(t.judged, []);
+});
+
+test("a mention of another role does not wake the bot", async () => {
+  const t = setup({ selfRoleIds: () => new Set(["555"]) });
+  await t.conv.handle(message("1", "1", "<@&777> hi", { mention_roles: ["777"] }));
+  assert.deepEqual(t.replies, []);
 });
 
 test("while awake, other members are judged and answered with their own key", async () => {

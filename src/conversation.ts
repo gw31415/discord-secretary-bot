@@ -47,6 +47,11 @@ const DISCORD_LIMIT = 2000;
 export interface ConversationDeps {
   store: Store;
   selfId: () => string;
+  /**
+   * The bot's own role in a server (the one Discord makes when it joins). Typing
+   * @Bot often picks this role instead of the bot, so mentioning it counts too.
+   */
+  selfRoleIds?: (guildId: string) => ReadonlySet<string>;
   botName: () => string;
   now: () => number;
   /** False turns the web off for everyone, whatever each person chose in /llm. */
@@ -214,12 +219,16 @@ export class Conversations {
   }
 
   /**
-   * A mention, including a reply that pings the bot: Discord lists the replied-to
-   * author in `mentions` only when the reply's mention is left on.
+   * A mention, including a reply that pings the bot (Discord lists the replied-to
+   * author in `mentions` only when the reply's mention is left on) and a mention
+   * of the bot's own role.
    */
-  isDirect(message: APIMessage): boolean {
+  isDirect(message: APIMessage & { guild_id?: string }): boolean {
     const self = this.deps.selfId();
-    return message.mentions.some((u) => u.id === self);
+    if (message.mentions.some((u) => u.id === self)) return true;
+    if (!message.guild_id || !message.mention_roles?.length || !this.deps.selfRoleIds) return false;
+    const own = this.deps.selfRoleIds(message.guild_id);
+    return message.mention_roles.some((id) => own.has(id));
   }
 
   /** A reply to the bot with its mention turned off: judged like any other message, even while asleep. */
