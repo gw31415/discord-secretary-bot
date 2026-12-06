@@ -194,7 +194,8 @@ access() {
     ! sudo grep -q '^DB_PATH=' "$env_f" || die "$env_f の DB_PATH を消してください(unit が $STATE/$1/bot.db を渡します)"
   fi
   setfacl -R -m "u:$user:rX,d:u:$user:rX" "$ROOT/$1"
-  setfacl -R -m "u:$user:rwX,d:u:$user:rwX,d:u:$(id -un):rwX" "$STATE/$1"
+  # The service user owns files it wrote (bot.db-wal etc.), so this needs sudo.
+  sudo setfacl -R -m "u:$user:rwX,d:u:$user:rwX,u:$(id -un):rwX,d:u:$(id -un):rwX" "$STATE/$1"
 }
 
 cmd_install() {
