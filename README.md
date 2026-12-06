@@ -164,7 +164,7 @@ sudo deploy/rustxng-install fetch 0.31.2   # rustxng-build でバイナリを取
 sudo deploy/rustxng-install install        # /opt/rustxng に置いて rustxng.service を起動する
 ```
 
-プロファイルは `full`(unit で指定)で、`deploy/rustxng.toml` で Bing を戻しています。Google・DuckDuckGo・Brave など、このサーバーから CAPTCHA やアクセス拒否しか返らないエンジンは上流の既定どおり外したままです。
+プロファイルは `full`(unit で指定)です。`deploy/rustxng.toml` で 0.26 のときの User-Agent に戻し、Bing・Seznam を有効にしています。DuckDuckGo はこのサーバーからだと CAPTCHA になるので、同じサーバーの squid(`127.0.0.1:3128`、親は家の Raspberry Pi。dotfiles の `oci/squid`)を経由させます。Brave・Qwant・Yandex など、家の回線からでも CAPTCHA やアクセス拒否しか返らないエンジンは外したままです。
 
 使う環境の `.env` に `RUSTXNG_URL=http://127.0.0.1:8888` と `RUSTXNG_USERS=<DiscordユーザーID>` を足して、Bot を再起動します。
 

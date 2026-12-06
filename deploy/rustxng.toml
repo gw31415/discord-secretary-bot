@@ -6,18 +6,36 @@ port = 8888
 # The bot reads JSON only; the HTML pages and image proxy are not needed.
 image_proxy = false
 
-# Checked from this server with real queries on 2026-12-06 (0.31.2):
-# - Google, DuckDuckGo, Brave, Qwant, Yandex, Mojeek, Yep and the like answer only with a
-#   CAPTCHA or "access denied". The profile already leaves them off; keep it that way.
+[outgoing]
+# 0.31 sends a User-Agent naming RustXNG by default; 0.26 sent a browser's. Back to 0.26.
+identified_ua = false
+
+# Engines, checked from this server with real queries on 2026-12-06 (0.31.2).
+# - Google and Startpage are no longer in RustXNG (removed upstream after 0.26).
+# - Brave, Qwant, Yandex, Mojeek, Yep, Dogpile, Swisscows, Andisearch, Findborg, Fireball,
+#   Tusksearch, Neosearch and Searchmysite answer only with a CAPTCHA, "access denied" or
+#   429, from this server and through the home connection alike. They stay off.
+# - DuckDuckGo answers with a CAPTCHA here but works through the home connection: it goes
+#   through the squid on 127.0.0.1:3128, whose parent is the Raspberry Pi at home
+#   (dotfiles oci/squid). Only this engine uses it; the Pi Zero is slow.
 # - Bing answers. Upstream leaves it off pending its terms; it is turned back on here.
-# - Yahoo (search.yahoo.com) accepts the connection and never answers, so every search
-#   waited for it until the timeout. It is turned off.
+# - Seznam was on in 0.26 and answers again; it is turned back on.
+# - Yahoo (search.yahoo.com) fails on every request, also through the home connection.
 [[engines]]
 name = "bing"
 disabled = false
 
 [[engines]]
 name = "bing Japan"
+disabled = false
+
+[[engines]]
+name = "duckduckgo"
+disabled = false
+proxy = "http://127.0.0.1:3128"
+
+[[engines]]
+name = "seznam"
 disabled = false
 
 [[engines]]
