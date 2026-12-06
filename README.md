@@ -156,13 +156,15 @@ botctl status | dev [branch] | promote | rollback | logs prod|dev [n] | install
 
 ### RustXNG
 
-Webツールの RustXNG は、同じサーバーの `127.0.0.1:8888` で動かします(外には公開しない)。ビルドと実行は別のユーザーです。ビルドは `rustxng-build`(sudo なし、`/var/lib/rustxng-build` だけに書ける)、実行は `rustxng`(バイナリと設定を書き換えられない)が行います。
+Webツールの RustXNG は、同じサーバーの `127.0.0.1:8888` で動かします(外には公開しない)。取得と実行は別のユーザーです。取得は `rustxng-build`(sudo なし、`/var/lib/rustxng-build` だけに書ける)、実行は `rustxng`(バイナリと設定を書き換えられない)が行います。上流のソース(github.com/sahenjp/RustXNG)は 2026-12 から 404 なので、公開されているコンテナイメージ `ghcr.io/sahenjp/rustxng` からバイナリだけを取り出します(各レイヤーをマニフェストのダイジェストで検証)。
 
 ```sh
 sudo deploy/rustxng-install users          # ユーザーを作る(初回だけ)
-sudo deploy/rustxng-install build v0.26.0  # rustxng-build でビルドする
+sudo deploy/rustxng-install fetch 0.31.2   # rustxng-build でバイナリを取得する
 sudo deploy/rustxng-install install        # /opt/rustxng に置いて rustxng.service を起動する
 ```
+
+プロファイルは `full`(unit で指定)で、`deploy/rustxng.toml` で Bing を戻しています。Google・DuckDuckGo・Brave など、このサーバーから CAPTCHA やアクセス拒否しか返らないエンジンは上流の既定どおり外したままです。
 
 使う環境の `.env` に `RUSTXNG_URL=http://127.0.0.1:8888` と `RUSTXNG_USERS=<DiscordユーザーID>` を足して、Bot を再起動します。
 

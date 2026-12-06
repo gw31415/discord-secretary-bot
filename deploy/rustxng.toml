@@ -1,6 +1,25 @@
-# Overrides merged onto RustXNG's bundled settings.toml.
+# Overrides merged onto RustXNG's built-in settings and the `full` profile
+# (rustxng.service passes --profile full).
 [server]
 bind_address = "127.0.0.1"
 port = 8888
 # The bot reads JSON only; the HTML pages and image proxy are not needed.
 image_proxy = false
+
+# Checked from this server with real queries on 2026-12-06 (0.31.2):
+# - Google, DuckDuckGo, Brave, Qwant, Yandex, Mojeek, Yep and the like answer only with a
+#   CAPTCHA or "access denied". The profile already leaves them off; keep it that way.
+# - Bing answers. Upstream leaves it off pending its terms; it is turned back on here.
+# - Yahoo (search.yahoo.com) accepts the connection and never answers, so every search
+#   waited for it until the timeout. It is turned off.
+[[engines]]
+name = "bing"
+disabled = false
+
+[[engines]]
+name = "bing Japan"
+disabled = false
+
+[[engines]]
+name = "yahoo"
+disabled = true
