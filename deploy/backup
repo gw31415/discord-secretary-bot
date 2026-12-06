@@ -15,7 +15,9 @@
 # Restoring is described in README (バックアップと復元).
 set -euo pipefail
 
-ROOT="${BOT_ROOT:-/home/ubuntu/discord-secretary-bot}"
+# Same layout as botctl: clones under ROOT, databases under STATE.
+ROOT="${BOT_ROOT:-/home/ubuntu/.local/share/discord-secretary-bot}"
+STATE="${BOT_STATE:-/home/ubuntu/.local/state/discord-secretary-bot}"
 REPO_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 NODE="${BOT_NODE:-/opt/discord-secretary-bot/node}"
 CONF_DIR=/etc/discord-secretary-bot
@@ -36,15 +38,15 @@ auth_header() { printf 'authorization: Bearer %s' "$(cat "$CREDENTIALS_DIRECTORY
 # Copy one environment's database with SQLite's online backup (safe while the
 # bot runs in WAL mode), gzip it and send it to the Worker.
 upload_db() {
-  local env="$1" dir="$ROOT/$1" tmp commit
-  [[ -f "$dir/data/bot.db" ]] || { say "$env: DB が無いので飛ばします"; return 0; }
+  local env="$1" dir="$ROOT/$1" db="$STATE/$1/bot.db" tmp commit
+  [[ -f "$db" ]] || { say "$env: DB が無いので飛ばします"; return 0; }
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"; trap - RETURN' RETURN
   (cd "$dir" && "$NODE" -e '
     const Database = require("better-sqlite3");
     const db = new Database(process.argv[1], { readonly: true, fileMustExist: true });
     db.backup(process.argv[2]).then(() => db.close(), (e) => { console.error(e); process.exit(1); });
-  ' "$dir/data/bot.db" "$tmp/bot.db")
+  ' "$db" "$tmp/bot.db")
   gzip -9 "$tmp/bot.db"
   commit="$(git -C "$dir" rev-parse HEAD)"
   curl -fsS --retry 3 -X PUT --data-binary "@$tmp/bot.db.gz" -H "$(auth_header)" \
@@ -112,24 +114,24 @@ cmd_push() {
   sudo "$NODE" -e '
     const fs = require("node:fs");
     const crypto = require("node:crypto");
-    const [root, token, layoutPath] = process.argv.slice(1);
+    const [confDir, token, layoutPath] = process.argv.slice(1);
     const layout = JSON.parse(fs.readFileSync(layoutPath, "utf8"));
     const out = {};
     for (const env of layout.envs) {
       const vars = {};
-      for (const line of fs.readFileSync(`${root}/${env}/.env`, "utf8").split("\n")) {
+      for (const line of fs.readFileSync(`${confDir}/${env}.env`, "utf8").split("\n")) {
         const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
         if (m) vars[m[1]] = m[2];
       }
       for (const k of layout.envSecrets) {
-        if (!vars[k]) { console.error(`${env}/.env: ${k} is missing`); process.exit(1); }
+        if (!vars[k]) { console.error(`${env}.env: ${k} is missing`); process.exit(1); }
         out[`${env}_${k}`] = vars[k];
       }
     }
     out.UPLOAD_TOKEN = fs.readFileSync(token, "utf8").trim();
     out.RESTORE_TOKEN = crypto.randomBytes(32).toString("base64url");
     process.stdout.write(JSON.stringify(out));
-  ' "$ROOT" "$TOKEN_FILE" "$REPO_DIR/backup/secrets.json" >"$tmp"
+  ' "$CONF_DIR" "$TOKEN_FILE" "$REPO_DIR/backup/secrets.json" >"$tmp"
   sync_secrets "$tmp"
   cf_ deploy
 }

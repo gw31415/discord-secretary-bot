@@ -2,6 +2,14 @@
 # Production and development on one host: each has its own clone, .env, database
 # and systemd unit (discord-secretary-bot@prod / discord-secretary-bot@dev).
 #
+# Where things live (nothing directly in $HOME):
+#   $ROOT/<env>         the clone: code only, can be cloned again
+#                       (~/.local/share/discord-secretary-bot/prod, .../dev)
+#   $STATE/<env>        bot.db and backups/ (the bot's only writable place)
+#                       (~/.local/state/discord-secretary-bot/prod, .../dev)
+#   $STATE/prod-history what production ran, for rollback
+#   /etc/discord-secretary-bot/<env>.env  the .env (root:root 600)
+#
 #   botctl status              what each environment runs
 #   botctl dev [branch]        move dev to the branch's latest commit (default: main), test, restart
 #   botctl promote [commit]    put what dev runs into production
@@ -15,13 +23,18 @@
 # start, production goes back to the old commit and that copy by itself.
 set -euo pipefail
 
-ROOT="${BOT_ROOT:-$HOME/discord-secretary-bot}"
+ROOT="${BOT_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/discord-secretary-bot}"
+STATE="${BOT_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/discord-secretary-bot}"
+CONF_DIR=/etc/discord-secretary-bot
 REPO="${BOT_REPO:-https://github.com/gw31415/discord-secretary-bot.git}"
-NODE="${BOT_NODE:-$HOME/.local/share/mise/installs/node/26.8.2/bin/node}"
+# The node that mise manages (follows its updates); install copies it for the units.
+NODE="${BOT_NODE:-$(mise which node 2>/dev/null || command -v node)}"
+[[ -x "$NODE" ]] || { printf 'エラー: node が見つかりません (BOT_NODE で指定できます)\n' >&2; exit 1; }
 UNIT="discord-secretary-bot"
 # The units' node: a root-owned copy, since the services cannot see $HOME.
 SERVICE_NODE="/opt/discord-secretary-bot/node"
-STATE="$ROOT/state"
+KEEP_BACKUPS="${BOT_KEEP_BACKUPS:-10}"
+env_file() { printf '%s/%s.env' "$CONF_DIR" "$1"; }
 PATH="$(dirname "$NODE"):$PATH"
 export PATH
 
@@ -74,12 +87,14 @@ tests() {
 }
 
 # The unit is stopped, so copying the main file gives a consistent database.
+# Only the newest $KEEP_BACKUPS copies stay (the daily off-site backup keeps more).
 backup() {
-  local dir="$ROOT/prod/data/backups" name
+  local dir="$STATE/prod/backups" name
   mkdir -p "$dir"
   name="$dir/$(date '+%Y%m%d-%H%M%S')-$(short "$1").db"
-  cp "$ROOT/prod/data/bot.db" "$name"
+  cp "$STATE/prod/bot.db" "$name"
   chmod 600 "$name"
+  ls -1t "$dir"/*.db | tail -n +"$((KEEP_BACKUPS + 1))" | xargs -r rm -f --
   printf '%s' "$name"
 }
 
@@ -154,8 +169,8 @@ switch_prod() {
   say "本番の更新に失敗したので $(short "$previous") に戻します" >&2
   sudo systemctl stop "$(unit prod)" || true
   git -C "$dir" checkout -q --detach "$previous"
-  cp "$saved" "$dir/data/bot.db"
-  rm -f "$dir/data/bot.db-wal" "$dir/data/bot.db-shm"
+  cp "$saved" "$STATE/prod/bot.db"
+  rm -f "$STATE/prod/bot.db-wal" "$STATE/prod/bot.db-shm"
   deps prod
   start prod || die "元のコミットでも起動しませんでした(botctl logs prod)"
   die "本番は $(describe prod) のままです(データベースも更新前に戻しました)"
@@ -165,39 +180,42 @@ cmd_logs() {
   journalctl -u "$(unit "${1:-prod}")" -n "${2:-50}" --no-pager -o cat
 }
 
-# The environment's own user reads its clone and writes its data; default ACLs
+# The environment's own user reads its clone and writes its state; default ACLs
 # keep that true for what git and npm write later, and let this user read and
 # replace the database the service writes. The .env stays root:root 600.
 access() {
-  local user="secretary-$1" dir="$ROOT/$1"
+  local user="secretary-$1" env_f
+  env_f="$(env_file "$1")"
   id "$user" >/dev/null 2>&1 || sudo useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$user"
-  if [[ -f "$dir/.env" ]]; then
-    sudo chown root:root "$dir/.env"
-    sudo chmod 600 "$dir/.env"
+  if sudo test -f "$env_f"; then
+    sudo chown root:root "$env_f"
+    sudo chmod 600 "$env_f"
+    # The unit sets DB_PATH; a value in the .env would win over it.
+    ! sudo grep -q '^DB_PATH=' "$env_f" || die "$env_f の DB_PATH を消してください(unit が $STATE/$1/bot.db を渡します)"
   fi
-  # The .env is root's, so setfacl only reports it.
-  setfacl -R -m "u:$user:rX,d:u:$user:rX" "$dir" 2>/dev/null || true
-  setfacl -R -m "u:$user:rwX,d:u:$user:rwX,d:u:$(id -un):rwX" "$dir/data"
+  setfacl -R -m "u:$user:rX,d:u:$user:rX" "$ROOT/$1"
+  # The service user owns files it wrote (bot.db-wal etc.), so this needs sudo.
+  sudo setfacl -R -m "u:$user:rwX,d:u:$user:rwX,u:$(id -un):rwX,d:u:$(id -un):rwX" "$STATE/$1"
 }
 
 cmd_install() {
   local env
-  mkdir -p "$STATE"
   command -v setfacl >/dev/null || sudo apt-get install -y -q acl
   getent group wasm-compiler-clients >/dev/null || sudo groupadd --system wasm-compiler-clients
   for env in prod dev; do
     [[ -d "$ROOT/$env/.git" ]] || git clone -q "$REPO" "$ROOT/$env"
-    mkdir -p "$ROOT/$env/data"
-    chmod 700 "$ROOT" "$ROOT/$env" "$ROOT/$env/data"
+    mkdir -p "$STATE/$env"
+    chmod 700 "$ROOT" "$ROOT/$env" "$STATE" "$STATE/$env"
     access "$env"
   done
   sudo install -D -m 755 "$NODE" "$SERVICE_NODE"
-  sed -e "s#@ROOT@#$ROOT#g" -e "s#@NODE@#$SERVICE_NODE#g" \
+  sudo install -d -m 755 "$CONF_DIR"
+  sed -e "s#@ROOT@#$ROOT#g" -e "s#@STATE@#$STATE#g" -e "s#@NODE@#$SERVICE_NODE#g" \
     "$ROOT/dev/deploy/$UNIT@.service" | sudo tee "/etc/systemd/system/$UNIT@.service" >/dev/null
   sudo systemctl daemon-reload
   # A copy, so checking out another branch in dev never changes the tool itself.
   sudo install -m 755 "$ROOT/dev/deploy/botctl" /usr/local/bin/botctl
-  say "設置しました。prod/.env と dev/.env を用意したら、もう一度 botctl install を実行して(.env を root だけが読めるようにします)から: sudo systemctl enable --now $UNIT@prod $UNIT@dev"
+  say "設置しました。$(env_file prod) と $(env_file dev) を用意したら、もう一度 botctl install を実行して(.env を root だけが読めるようにします)から: sudo systemctl enable --now $UNIT@prod $UNIT@dev"
 }
 
 # --- wasm-compiler ------------------------------------------------------------
