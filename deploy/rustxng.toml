@@ -7,12 +7,6 @@ port = 8888
 # The bot reads JSON only; the HTML pages and image proxy are not needed.
 image_proxy = false
 
-[search.suspended_times]
-# An engine that answers with a CAPTCHA is skipped for a day by default. DuckDuckGo, through
-# the home connection, does that for a while after a burst of queries and then answers again,
-# so it is retried after 30 minutes instead.
-SearxEngineCaptcha = 1800
-
 # DuckDuckGo answers with a CAPTCHA from this server but works through the home connection:
 # it goes through the squid on 127.0.0.1:3128, whose parent is the Raspberry Pi at home
 # (dotfiles oci/squid). Only engines listed with `proxy` use it; the Pi Zero is slow and
