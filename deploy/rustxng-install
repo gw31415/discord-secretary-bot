@@ -1,57 +1,50 @@
 #!/usr/bin/env bash
-# Builds RustXNG and installs it as the rustxng service.
+# Installs RustXNG from the binaries built by CI.
 #
-#   sudo deploy/rustxng-install users                                # create the two users (once)
-#   sudo deploy/rustxng-install build ~/.local/share/rustxng main    # build as rustxng-build
-#   sudo deploy/rustxng-install install                              # copy the binary and start the service
+#   sudo deploy/rustxng-install users         # create the service user (once)
+#   sudo deploy/rustxng-install fetch v0.32.0 # download the CI-built binary and verify it
+#   sudo deploy/rustxng-install install       # copy the binary and start the service
 #
-# The source is the private fork github.com/gw31415/RustXNG (upstream sahenjp/RustXNG is gone).
-# Its main is upstream with the changes that weakened it since v0.26.0 taken out (FORK.md). The
-# deploying user clones it (root and the build user have no GitHub credentials), and `build`
-# copies the given ref out of that clone with git archive.
+# Builds happen in CI: pushing a tag in gw31415/RustXNG runs release.yml,
+# which publishes rustxng-<tag>-aarch64-unknown-linux-gnu and its .sha256 as
+# release assets. This machine never compiles RustXNG.
 #
-# The build and the service run as different users, neither of them the deploying user:
-# - rustxng-build owns the toolchain, the source and the build. Building runs other
-#   people's code (build scripts, proc macros), so it gets no sudo and no access to
-#   anything else; it can only write /var/lib/rustxng-build.
-# - rustxng runs the service. It cannot write its binary or settings (root-owned in
-#   /opt/rustxng), and cannot read the build user's home.
+# - rustxng runs the service. It cannot write its binary or settings
+#   (root-owned in /opt/rustxng).
+# - The fetched binary is staged root-owned in /var/lib/rustxng-stage until
+#   install copies it into place.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-BUILD_USER=rustxng-build
-BUILD_HOME=/var/lib/rustxng-build
 RUN_USER=rustxng
+REPO=gw31415/RustXNG
+TARGET=aarch64-unknown-linux-gnu
 PREFIX=/opt/rustxng
+STAGE=/var/lib/rustxng-stage
 
 [[ $EUID -eq 0 ]] || { echo "root で実行してください(sudo)" >&2; exit 1; }
 
-as_builder() { sudo -u "$BUILD_USER" -H env -C "$BUILD_HOME" bash -lc "$1"; }
-
 case "${1:-}" in
   users)
-    id "$BUILD_USER" &>/dev/null || useradd --system --create-home --home-dir "$BUILD_HOME" --shell /usr/sbin/nologin "$BUILD_USER"
-    chmod 700 "$BUILD_HOME"
     id "$RUN_USER" &>/dev/null || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$RUN_USER"
     ;;
-  build)
-    clone="${2:?フォークの clone を指定してください(例 ~/.local/share/rustxng)}"
-    ref="${3:-main}"
-    rev=$(git -c safe.directory="$clone" -C "$clone" rev-parse --verify "$ref^{commit}")
-    if ! as_builder 'command -v cargo' &>/dev/null; then
-      as_builder 'curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path'
-    fi
-    as_builder 'rm -rf src && mkdir src'
-    git -c safe.directory="$clone" -C "$clone" archive "$rev" | sudo -u "$BUILD_USER" tar -x -C "$BUILD_HOME/src"
-    echo "$rev" | sudo -u "$BUILD_USER" tee "$BUILD_HOME/src/.rev" >/dev/null
-    as_builder "set -e
-      export PATH=\$HOME/.cargo/bin:\$PATH
-      cd src && cargo build --release --locked"
-    echo "built $rev"
+  fetch)
+    tag="${2:?タグを指定してください(例 v0.32.0)}"
+    asset="rustxng-${tag}-${TARGET}"
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    # The release is private: download with the invoking user's gh login.
+    sudo -u "${SUDO_USER:?sudo で実行してください}" gh release download "$tag" \
+      --repo "$REPO" --dir "$work" --pattern "$asset" --pattern "$asset.sha256"
+    (cd "$work" && sha256sum -c "$asset.sha256")
+    install -d -o root -g root -m 755 "$STAGE"
+    install -o root -g root -m 755 "$work/$asset" "$STAGE/rustxng"
+    echo "$tag" > "$STAGE/tag"
+    chmod 644 "$STAGE/tag"
     ;;
   install)
-    built="$BUILD_HOME/src/target/release/rustxng"
-    [[ -x $built ]] || { echo "$built がありません。先に build を実行してください" >&2; exit 1; }
+    built="$STAGE/rustxng"
+    [[ -x $built ]] || { echo "$built がありません。先に fetch を実行してください" >&2; exit 1; }
     install -d -o root -g root -m 755 "$PREFIX"
     install -o root -g root -m 755 "$built" "$PREFIX/rustxng"
     install -o root -g root -m 644 "$HERE/rustxng.toml" "$PREFIX/settings.toml"
@@ -62,7 +55,7 @@ case "${1:-}" in
     "$PREFIX/rustxng" --version || true
     ;;
   *)
-    echo "使い方: $0 users | build <clone> [ref] | install" >&2
+    echo "使い方: $0 users | fetch <tag> | install" >&2
     exit 2
     ;;
 esac
