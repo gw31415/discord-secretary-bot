@@ -32,6 +32,7 @@ case "${1:-}" in
     tag="${2:?タグを指定してください(例 v0.32.0)}"
     asset="rustxng-${tag}-${TARGET}"
     work="$(mktemp -d)"
+    chmod 755 "$work" # the download runs as the invoking user (gh), not root
     trap 'rm -rf "$work"' EXIT
     # The release is private: download with the invoking user's gh login.
     sudo -u "${SUDO_USER:?sudo で実行してください}" gh release download "$tag" \
