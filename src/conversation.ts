@@ -1,6 +1,6 @@
 import type { APIMessage } from "discord-api-types/v10";
 import type { Store, WasmModule } from "./db.ts";
-import type { CompilerLanguage, SourceFile } from "./wasm/compiler.ts";
+import type { CompilerLanguage, SourceFile } from "wasmsandbox/client";
 import type { CompileResult, FreshModule } from "./wasm/registry.ts";
 import { formatMessage } from "./agent/tools.ts";
 import type { WasmTools } from "./agent/tools.ts";

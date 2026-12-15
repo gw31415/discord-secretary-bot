@@ -92,7 +92,7 @@ stateDiagram-v2
 
 - **確認**: 戻せる操作は1クリック。戻せない操作(削除・キック・BAN・多数のDMなど)は対象名の入力が必要です。
 - **ルール**: 許す操作(allow)をJSON Schemaで縛ります。Bot自身由来のイベントは既定で無視、1分10回まで、3回続けて失敗で自動停止、全ルールの緊急停止があります。作成者がサーバーを抜けるとその人のルールは止まります。
-- **サンドボックス**: コードはすべて Wasm として別スレッドで動きます。JavaScript は WASI 向けにビルドした QuickJS の上で、アップロードされたモジュールはそのまま動き、外へ出る口は `secretary.call` だけです。読み取りとPlanの出力しかできません(1回30秒・メモリ64MiB・`discord.get` 200回まで、同時に4つまで)。
+- **サンドボックス**: 実行器とコンパイラには [wasmsandbox](https://github.com/gw31415/wasmsandbox) を使い、コードはすべて Wasm として別スレッドで動きます。JavaScript は WASI 向けにビルドした QuickJS の上で、アップロードされたモジュールはそのまま動き、外へ出る口は `secretary.call` だけです。読み取りとPlanの出力しかできません(1回30秒・メモリ64MiB・`discord.get` 200回まで、同時に4つまで)。
 - **キー**: AES-256-GCM のエンベロープ暗号化で保存し、LLMやログには渡しません。
 
 ## 技術構成
@@ -106,11 +106,11 @@ src/
   llm/       モデル一覧と /settings パネル
   plan/      Planの型・権限対応表(catalog.ts)・検証・確認ダイアログ・実行
   rules/     ルールのきっかけ・allow・エンジン・ルールの管理パネル
-  wasm/      Wasm の実行器(worker・WASI・ホスト関数)・アップロードの検査と管理
+  wasm/      wasmsandbox の設定・Bot のツールと権限・モジュール管理
   sandbox.ts JavaScript を js-runner.wasm で動かす
 wasm/js-runner/  JS エンジン(QuickJS)を Wasm にするビルド
 examples/wasm/   Go・Rust のモジュールの例
-compiler/        wasm-compiler(ソースを Wasm にする別サービス、言語ごとに languages/<id>/)
+compiler/        この Bot 用の言語パック・SDK (languages/<id>/)
 ```
 
 ## セットアップ

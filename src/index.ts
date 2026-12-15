@@ -29,15 +29,15 @@ import { RuleService } from "./rules/service.ts";
 import { TRIGGER_INTENTS, TRIGGERS } from "./rules/triggers.ts";
 import { precompileJs, precompileJsEngine, setBytecodeCache, warmJsEngine } from "./sandbox.ts";
 import { WasmRegistry } from "./wasm/registry.ts";
-import { CompilerClient } from "./wasm/compiler.ts";
+import { compilerForBot } from "./wasm/module.ts";
 import { WasmPanel } from "./wasm/panel.ts";
-import { warmWorkers } from "./wasm/run.ts";
+import { warmWorkers } from "wasmsandbox";
 
 const config = loadConfig();
 setRustxng(config.rustxng);
 const store = new Store(config.dbPath, config.masterKey);
 const caches = new GuildCaches();
-const compiler = config.compilerSocket ? new CompilerClient(config.compilerSocket) : undefined;
+const compiler = config.compilerSocket ? compilerForBot(config.compilerSocket) : undefined;
 const wasm = new WasmRegistry(store, compiler);
 setBytecodeCache({ get: (key) => store.getBytecode(key), set: (key, data) => store.setBytecode(key, data), touch: (key) => store.touchBytecode(key) });
 

@@ -225,22 +225,34 @@ cmd_install() {
 CHOME=/opt/wasm-compiler
 CUNIT=wasm-compiler
 
-compiler_node() { sudo env WASM_COMPILER_HOME="$CHOME" WASM_COMPILER_JOBS=/var/tmp/wasm-compiler-setup "$CHOME/node" "$CHOME/app/src/main.ts" "$@"; }
+# Updating botctl itself need not replace an already running compiler.
+compiler_entry() {
+  if [[ -f "$CHOME/app/src/main.js" ]]; then printf '%s' "$CHOME/app/src/main.js"
+  else printf '%s' "$CHOME/app/src/main.ts"; fi
+}
+
+compiler_node() { sudo env WASM_COMPILER_HOME="$CHOME" WASM_COMPILER_JOBS=/var/tmp/wasm-compiler-setup "$CHOME/node" "$(compiler_entry)" "$@"; }
 
 cmd_compiler() {
-  local sub="${1:-status}" src
+  local sub="${1:-status}" src runner
   shift || true
   case "$sub" in
     install)
       # Code from a clone (default: what production runs), copied so the service never reads a home directory.
       src="${1:-$ROOT/prod}"
-      [[ -d "$src/compiler/src" ]] || die "$src/compiler がありません"
+      runner="$src/node_modules/wasmsandbox"
+      [[ -f "$runner/dist/compiler/src/main.js" && -f "$runner/compiler/rootfs/base.sh" ]] || die "$src で npm ci を実行してください"
+      [[ -d "$src/compiler/languages" ]] || die "$src/compiler/languages がありません"
       getent group wasm-compiler-clients >/dev/null || sudo groupadd --system wasm-compiler-clients
       id wasmc >/dev/null 2>&1 || sudo useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin wasmc
       id -nG "$(id -un)" | grep -qw wasm-compiler-clients || sudo usermod -aG wasm-compiler-clients "$(id -un)"
       sudo install -d -m 755 "$CHOME" "$CHOME/toolchains" "$CHOME/rootfs"
       sudo rm -rf "$CHOME/app.new"
-      sudo cp -r "$src/compiler" "$CHOME/app.new"
+      sudo install -d -m 755 "$CHOME/app.new"
+      sudo cp -r "$runner/dist/compiler/src" "$CHOME/app.new/src"
+      sudo cp -r "$runner/compiler/rootfs" "$CHOME/app.new/rootfs"
+      sudo cp -r "$src/compiler/languages" "$CHOME/app.new/languages"
+      printf '%s\n' '{"type":"module"}' | sudo tee "$CHOME/app.new/package.json" >/dev/null
       sudo rm -rf "$CHOME/app.old"
       [[ -d "$CHOME/app" ]] && sudo mv "$CHOME/app" "$CHOME/app.old"
       sudo mv "$CHOME/app.new" "$CHOME/app"
@@ -268,7 +280,7 @@ cmd_compiler() {
       while IFS= read -r line; do props+=(-p "$line"); done < <(grep -E '^(NoNewPrivileges|Protect|Private|Restrict|Lock|Memory|CPU|Tasks)' "/etc/systemd/system/$CUNIT.service")
       sudo systemd-run --quiet --wait --pipe --collect -p User=wasmc -p EnvironmentFile="$CHOME/env" -p StateDirectory=wasm-compiler "${props[@]}" \
         -E WASM_COMPILER_HOME="$CHOME" -E WASM_COMPILER_JOBS=/var/lib/wasm-compiler/selftest \
-        "$CHOME/node" "$CHOME/app/src/main.ts" selftest ;;
+        "$CHOME/node" "$(compiler_entry)" selftest ;;
     status)
       say "wasm-compiler: $(systemctl is-active "$CUNIT" 2>/dev/null || true)"
       sudo curl -fsS --unix-socket /run/wasm-compiler/compiler.sock http://compiler/v1/languages 2>/dev/null \
