@@ -15,7 +15,13 @@ curl -fsSL -o "$TMP/tinygo.tar.gz" "https://github.com/tinygo-org/tinygo/release
 curl -fsSL -o "$TMP/go.tar.gz" "https://go.dev/dl/go$GO.linux-$A.tar.gz"
 echo "$TSUM  $TMP/tinygo.tar.gz" | sha256sum -c -
 echo "$GSUM  $TMP/go.tar.gz" | sha256sum -c -
-tar --no-same-owner -xzf "$TMP/tinygo.tar.gz" -C "$DEST"
+# This pack always builds wasm32-wasip1. Keep the compiler, runtime and
+# wasi-libc; do not install the large vendored microcontroller tables.
+set --
+for device in avr esp nrf nxp py32 renesas rp sam stm32; do
+  set -- "$@" "--exclude=tinygo/src/device/$device"
+done
+tar --no-same-owner "$@" -xzf "$TMP/tinygo.tar.gz" -C "$DEST"
 tar --no-same-owner -xzf "$TMP/go.tar.gz" -C "$DEST"
 mkdir -p "$DEST/bin"
 ln -s ../tinygo/bin/tinygo "$DEST/bin/tinygo"
