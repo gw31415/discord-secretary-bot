@@ -12,6 +12,9 @@ cp /toolchain/mp/mpy-cross/mpy-cross /toolchain/bin/mpy-cross
 python3 /lang/sdk/stdlib.py /toolchain/micropython-lib /toolchain/bin/mpy-cross /toolchain/stdlib
 make -j2 -C /lang/sdk/port TOP="$MP" BUILD=/toolchain/mp/build WASI_SDK=/toolchain/wasi-sdk > /work/port.log 2>&1 || { tail -30 /work/port.log; exit 1; }
 cp /toolchain/mp/build/libmicropython.a /toolchain/mp/libmicropython.a
+mkdir -p /toolchain/licenses
+cp "$MP/LICENSE" /toolchain/licenses/micropython.LICENSE
+cp /toolchain/micropython-lib/LICENSE /toolchain/licenses/micropython-lib.LICENSE
 # Build a sample without the source trees: a ready installation must be
 # able to compile using only its archive, bytecode libraries and build tools.
 rm -rf /toolchain/mp/build /toolchain/mp/mpy-cross "$MP" /toolchain/micropython-lib
