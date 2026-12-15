@@ -26,8 +26,9 @@ import { CodedRuleSchema, RuleSchema, rulesFromCode, ruleTask, toProposal } from
 import type { CodedRuleInput, RuleInput } from "./rule-input.ts";
 import type { Rule, RuleProposal, RuleRun } from "../rules/types.ts";
 import type { WasmModule } from "../db.ts";
-import { MAX_MODULE_BYTES, prepareModule } from "../wasm/module.ts";
-import { execute, hostCalls, wasmInput } from "../wasm/run.ts";
+import { MAX_MODULE_BYTES } from "wasmsandbox";
+import { prepareModule, sandbox } from "../wasm/module.ts";
+import { hostTools, wasmInput } from "../wasm/run.ts";
 import type { WasmBindings } from "../wasm/run.ts";
 import { errorMessage } from "../errors.ts";
 import { toolText } from "./tool-text.ts";
@@ -36,7 +37,7 @@ import { toolText } from "./tool-text.ts";
 const MAX_WASM_OUTPUT = 20_000;
 import { FRESH_TTL_MS, sizeLabel } from "../wasm/registry.ts";
 import type { CompileResult, FreshModule } from "../wasm/registry.ts";
-import type { CompilerLanguage, SourceFile } from "../wasm/compiler.ts";
+import type { CompilerLanguage, SourceFile } from "wasmsandbox/client";
 import { docsIndex, loadDocs, readDoc, searchDocs } from "./docs.ts";
 
 // Phase 1 tools are read-only. Every one of them goes through Reader, which
@@ -461,7 +462,7 @@ export function readTools(reader: Reader, options: ToolOptions = { images: false
       if (params.compiled) {
         if (!wasm.compiler) throw new Error("ここではコンパイルできません");
         const fresh = wasm.compiler.fresh(params.compiled);
-        module = await WebAssembly.compile(fresh.bytes);
+        module = (await prepareModule(fresh.bytes)).module;
         label = `コンパイルした ${fresh.source.language} のモジュール(${fresh.info.sha256.slice(0, 12)})`;
       } else if (params.module) {
         const found = await wasm.load(params.module);
@@ -470,7 +471,7 @@ export function readTools(reader: Reader, options: ToolOptions = { images: false
       } else if (params.message_id) {
         const { bytes, filename } = await attachedWasm(reader, { ...params, message_id: params.message_id }, options.fetch ?? fetch);
         const prepared = await prepareModule(bytes);
-        module = await WebAssembly.compile(prepared.bytes);
+        module = prepared.module;
         label = `${filename}(${prepared.info.sha256.slice(0, 12)})`;
       } else throw new Error("message_id・module・compiled のどれかを指定してください");
       const made: string[] = [];
@@ -492,7 +493,7 @@ export function readTools(reader: Reader, options: ToolOptions = { images: false
       const stdin = params.stdin ?? wasmInput({ ...sandboxBindings, eventName: null, event: params.input ?? null, state: null });
       let run;
       try {
-        run = await execute(module, new TextEncoder().encode(stdin), hostCalls(bindings, SANDBOX_LIMITS), SANDBOX_LIMITS.wallTimeMs);
+        run = await sandbox.run(module, { stdin: new TextEncoder().encode(stdin), tools: hostTools(bindings, SANDBOX_LIMITS), wallTimeMs: SANDBOX_LIMITS.wallTimeMs });
       } catch (e) {
         box?.discard(made);
         throw e;

@@ -1,8 +1,9 @@
 import type { Store, WasmModule, WasmSource } from "../db.ts";
 import type { GuildState } from "../discord/permissions.ts";
 import type { WasmRef } from "../plan/types.ts";
-import { type CompileOutcome, type CompilerClient, CompilerUnavailable, type SourceFile } from "./compiler.ts";
-import { type ModuleInfo, ModuleRejected, prepareModule } from "./module.ts";
+import { type CompileOutcome, type CompilerClient, CompilerUnavailable, type SourceFile } from "wasmsandbox/client";
+import { type ModuleInfo, ModuleRejected } from "wasmsandbox";
+import { prepareModule } from "./module.ts";
 import { warmUp } from "./run.ts";
 
 // Uploaded Wasm modules: checks and keeps them, finds the one a rule names, and
@@ -116,7 +117,7 @@ export class WasmRegistry {
   async upload(ownerId: string, name: string, bytes: Uint8Array, source?: WasmSource): Promise<{ module: WasmModule; replaced: number }> {
     name = name.trim().replace(/\.wasm$/i, "");
     if (!NAME.test(name)) throw new ModuleRejected("名前は文字・数字・-・_・. の40文字までにしてください");
-    const { bytes: kept, info } = await prepareModule(bytes);
+    const { bytes: kept, info, module: prepared } = await prepareModule(bytes);
     const mine = this.#store.listWasmModules(ownerId);
     const others = mine.filter((m) => m.sha256 !== info.sha256);
     const stale = others.filter((m) => m.name === name && this.#store.rulesUsingWasm(m.sha256).length === 0);
@@ -125,7 +126,7 @@ export class WasmRegistry {
     if (remaining.reduce((n, m) => n + m.size, 0) + kept.length > MAX_BYTES_PER_USER) throw new ModuleRejected(`モジュールは一人合計${MAX_BYTES_PER_USER / 1024 / 1024}MBまでです。使っていないものを消してください`);
     for (const m of stale) this.#store.deleteWasmModule(ownerId, m.sha256);
     const module = this.#store.saveWasmModule(ownerId, name, kept, info, source);
-    void this.compiled(info.sha256).catch(() => undefined);
+    if (!this.#compiled.has(info.sha256)) this.#remember(info.sha256, Promise.resolve(prepared));
     this.#store.audit({ kind: "user", userId: ownerId, via: "panel" }, "wasm.upload", { name, sha256: info.sha256, size: kept.length, ...(source ? { language: source.language } : {}) });
     return { module, replaced: stale.length };
   }
@@ -177,8 +178,13 @@ export class WasmRegistry {
     }
     const bytes = this.#store.wasmBytes(sha256);
     if (!bytes) return Promise.reject(new Error(`Wasmモジュール ${sha256.slice(0, 12)} が消されています`));
-    module = WebAssembly.compile(bytes);
-    module.then((m) => void warmUp({ module: m }), () => this.#compiled.delete(sha256));
+    return this.#remember(sha256, prepareModule(bytes).then((p) => p.module));
+  }
+
+  #remember(sha256: string, module: Promise<WebAssembly.Module>): Promise<WebAssembly.Module> {
+    module.then((m) => void warmUp({ module: m }), () => {
+      if (this.#compiled.get(sha256) === module) this.#compiled.delete(sha256);
+    });
     this.#compiled.set(sha256, module);
     while (this.#compiled.size > Math.max(COMPILED_CACHE, this.#store.wasmInUse().length)) this.#compiled.delete(this.#compiled.keys().next().value!);
     return module;

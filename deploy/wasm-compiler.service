@@ -1,6 +1,6 @@
 # The compiler service, apart from the bot: its own user, no network, no home
 # directories, capped memory and CPU. Each build also runs in its own
-# bubblewrap box (compiler/src/sandbox.ts). `botctl compiler install` writes this
+# bubblewrap box (wasmsandbox/compiler). `botctl compiler install` writes this
 # to /etc/systemd/system.
 [Unit]
 Description=wasm-compiler (source to Wasm for discord-secretary-bot)
@@ -14,7 +14,7 @@ Environment=WASM_COMPILER_HOME=/opt/wasm-compiler
 Environment=WASM_COMPILER_JOBS=/var/lib/wasm-compiler/jobs
 Environment=WASM_COMPILER_SOCKET=/run/wasm-compiler/compiler.sock
 EnvironmentFile=/opt/wasm-compiler/env
-ExecStart=/opt/wasm-compiler/node /opt/wasm-compiler/app/src/main.ts serve
+ExecStart=/opt/wasm-compiler/node /opt/wasm-compiler/app/src/main.js serve
 Restart=on-failure
 RestartSec=5
 RuntimeDirectory=wasm-compiler

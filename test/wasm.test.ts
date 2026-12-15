@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_MEMORY_PAGES, ModuleRejected, prepareModule } from "../src/wasm/module.ts";
-import { execute, hostCalls, runModule, warmUp } from "../src/wasm/run.ts";
+import { MAX_MEMORY_PAGES, ModuleRejected } from "wasmsandbox";
+import { compilerForBot, prepareModule, sandbox } from "../src/wasm/module.ts";
+import { hostTools, runModule, warmUp } from "../src/wasm/run.ts";
 
 // Small modules written out byte by byte, so the tests need no Wasm toolchain.
 
@@ -87,23 +88,23 @@ test("a module runs once, reaches the host only through secretary.call, and is s
       data: [[0, request]],
     }),
   );
-  const module = await WebAssembly.compile(echo.bytes);
+  const { module } = echo;
   const asked: string[] = [];
-  const run = await execute(module, new Uint8Array(), async (r) => (asked.push(r), JSON.stringify({ value: { name: "鯖" } })), 5000);
+  const run = await sandbox.run(module, { tools: { get: (r) => (asked.push(JSON.stringify(r)), { name: "鯖" }) } });
   assert.deepEqual(asked, [request]);
   assert.equal(run.exitCode, 0);
   assert.deepEqual(JSON.parse(run.stdout.toString()), { value: { name: "鯖" } });
 
   const spin = await prepareModule(wasm({ types: [[[], []]], memory: [1], funcs: [[0, LOOP]], exports: [["_start", 0, 0], ["memory", 2, 0]] }));
   const started = Date.now();
-  const r = await runModule({ module: await WebAssembly.compile(spin.bytes) }, { guildId: "1", actor: { kind: "user", userId: "2" }, get: async () => null }, { wallTimeMs: 300, maxGets: 1 });
+  const r = await runModule({ module: spin.module }, { guildId: "1", actor: { kind: "user", userId: "2" }, get: async () => null }, { wallTimeMs: 300, maxGets: 1 });
   assert.equal(r.ok, false);
   assert.match(r.error!, /上限/);
   assert.ok(Date.now() - started < 3000);
 });
 
 test("a module is warmed up once, and a warm-up that never ends is cut short", async () => {
-  const spin = await WebAssembly.compile((await prepareModule(wasm({ types: [[[], []]], memory: [1], funcs: [[0, LOOP]], exports: [["_start", 0, 0], ["memory", 2, 0]] }))).bytes);
+  const spin = (await prepareModule(wasm({ types: [[[], []]], memory: [1], funcs: [[0, LOOP]], exports: [["_start", 0, 0], ["memory", 2, 0]] }))).module;
   let started = Date.now();
   await warmUp({ module: spin });
   const took = Date.now() - started;
@@ -112,7 +113,7 @@ test("a module is warmed up once, and a warm-up that never ends is cut short", a
   await warmUp({ module: spin });
   assert.ok(Date.now() - started < 100);
   // A warmed module still runs as usual.
-  const out = await WebAssembly.compile(printer(JSON.stringify({ steps: [] })));
+  const out = (await prepareModule(printer(JSON.stringify({ steps: [] })))).module;
   await warmUp({ module: out });
   const r = await runModule({ module: out }, { guildId: "1", actor: { kind: "user", userId: "2" }, get: async () => null }, { wallTimeMs: 5000, maxGets: 1 });
   assert.deepEqual(r.value, { steps: [] });
@@ -258,7 +259,7 @@ test("run_wasm runs an attached or kept module once, read-only, and points steps
       wasm: {
         list: () => [],
         upload: async () => { throw new Error("not here"); },
-        load: async (ref: string) => (loaded.push(ref), { module: await WebAssembly.compile(bytes), name: "post", sha256: "ab".repeat(32) }),
+        load: async (ref: string) => (loaded.push(ref), { module: (await prepareModule(bytes)).module, name: "post", sha256: "ab".repeat(32) }),
       },
     },
   });
@@ -307,7 +308,7 @@ test("rule code runs a kept module with runWasm, within the run's own reads and 
     wasm: async (ref: string) => {
       loaded.push(ref);
       if (!modules[ref]) throw new Error(`Wasmモジュール「${ref}」が見つかりません`);
-      return WebAssembly.compile(modules[ref]!);
+      return (await prepareModule(modules[ref]!)).module;
     },
     state: null,
   };
@@ -374,7 +375,7 @@ async function fakeCompiler(answer: (body: { language: string; files: Array<{ pa
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const socket = join(mkdtempSync(join(tmpdir(), "wasmc-")), "c.sock");
-  const requests: Array<{ language: string; files: Array<{ path: string; content: string }> }> = [];
+  const requests: Array<{ language: string; abi: string; files: Array<{ path: string; content: string }> }> = [];
   const server = createServer((req, res) => {
     let raw = "";
     req.on("data", (c) => (raw += c));
@@ -399,7 +400,7 @@ test("a module built from source is checked, held for a while, and kept with its
   const { randomBytes } = await import("node:crypto");
   const { Store } = await import("../src/db.ts");
   const { WasmRegistry, wasmRef } = await import("../src/wasm/registry.ts");
-  const { CompilerClient, CompilerUnavailable } = await import("../src/wasm/compiler.ts");
+  const { CompilerUnavailable } = await import("wasmsandbox/client");
   const built = printer(JSON.stringify({ reply: "hi" }));
   const fake = await fakeCompiler((body) =>
     body.files[0]!.content.includes("broken")
@@ -407,7 +408,7 @@ test("a module built from source is checked, held for a while, and kept with its
       : { ok: true, wasm: Buffer.from(built).toString("base64"), sha256: "x", log: "", durationMs: 900, cached: false, language: "rust", version: "1+abc" },
   );
   try {
-    const client = new CompilerClient(fake.socket);
+    const client = compilerForBot(fake.socket);
     assert.deepEqual((await client.refresh()).map((l) => l.id), ["rust", "zig"]);
     assert.deepEqual(client.languages().map((l) => l.id), ["rust"]); // not set up: left out
     assert.match(await client.guide("rust"), /Rust/);
@@ -421,6 +422,7 @@ test("a module built from source is checked, held for a while, and kept with its
 
     const ok = await registry.compile("7", "rust", files);
     assert.ok(ok.ok);
+    assert.deepEqual(fake.requests.map((r) => r.abi), ["secretary/1", "secretary/1"]);
     const sha = ok.module.info.sha256;
     // Checked like an upload: the memory cap is written in, so the hash is of the kept bytes.
     assert.equal(ok.module.info.memory.max, MAX_MEMORY_PAGES);
@@ -438,7 +440,7 @@ test("a module built from source is checked, held for a while, and kept with its
     assert.deepEqual(registry.list("7")[0]!.source, { language: "rust", files: 1 });
 
     // The service being away is said plainly.
-    const away = new WasmRegistry(store, new CompilerClient("/nonexistent/c.sock"));
+    const away = new WasmRegistry(store, compilerForBot("/nonexistent/c.sock"));
     await assert.rejects(away.compile("7", "rust", files), CompilerUnavailable);
     await assert.rejects(new WasmRegistry(store).compile("7", "rust", files), CompilerUnavailable);
   } finally {
@@ -470,7 +472,6 @@ test("compiles are limited per person: one at a time and so many an hour", async
 test("the agent compiles, reads the errors, and keeps or runs what it built", async () => {
   const { readTools } = await import("../src/agent/tools.ts");
   const built = printer(JSON.stringify({ reply: "built" }));
-  const { prepareModule } = await import("../src/wasm/module.ts");
   const prepared = await prepareModule(built);
   const fresh = { ownerId: "1", bytes: prepared.bytes, info: prepared.info, source: { language: "rust", version: "1+abc", files: [{ path: "src/main.rs", content: "fn main() {}" }] }, expires: Date.now() + 60_000 };
   const compiled: Array<{ language: string; files: Array<{ path: string; content: string }> }> = [];
@@ -555,7 +556,8 @@ test("a compiled Wasm rule shows its source on the rule's code page", async () =
 
 test("get takes a query written into the route, and an explicit query wins", async () => {
   const gets: Array<[string, unknown]> = [];
-  const call = hostCalls({ guildId: "1", actor: { kind: "user", userId: "2" }, get: async (route, query) => (gets.push([route, query]), []) }, { wallTimeMs: 10_000, maxGets: 10 });
+  const tools = hostTools({ guildId: "1", actor: { kind: "user", userId: "2" }, get: async (route, query) => (gets.push([route, query]), []) }, { wallTimeMs: 10_000, maxGets: 10 });
+  const call = async (request: string) => sandbox.run((await prepareModule(asker(request))).module, { tools });
   await call(JSON.stringify({ fn: "get", route: "/channels/3/messages?limit=1" }));
   await call(JSON.stringify({ fn: "get", route: "/channels/3/messages?limit=1&before=9", query: { limit: 5 } }));
   await call(JSON.stringify({ fn: "get", route: "/channels/3/messages", query: { limit: 2 } }));

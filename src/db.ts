@@ -8,7 +8,7 @@ import { isWebTool } from "./agent/web.ts";
 import type { WebTool } from "./agent/web.ts";
 import type { Actor, Plan, PlanStatus, StepState } from "./plan/types.ts";
 import type { Rule, RuleDefinition, RuleRun, RunOutcome } from "./rules/types.ts";
-import type { ModuleInfo } from "./wasm/module.ts";
+import type { ModuleInfo } from "wasmsandbox";
 import { MIGRATIONS } from "./db/migrations.ts";
 
 export interface ModelRef {

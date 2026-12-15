@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { sha256Hex } from "./crypto.ts";
+import { prepareModule, sandbox } from "./wasm/module.ts";
 import { CANVAS_PRELUDE } from "./canvas-prelude.ts";
 import { DECIDE_PRELUDE } from "./agent/decide.ts";
 import type { Decide } from "./agent/decide.ts";
-import { execute, hostCalls, runModule, warmUp, wasmInput } from "./wasm/run.ts";
+import { hostTools, runModule, warmUp, wasmInput } from "./wasm/run.ts";
 import type { Program } from "./wasm/run.ts";
 import { errorMessage } from "./errors.ts";
 
@@ -133,7 +133,8 @@ let runner: Promise<{ module: WebAssembly.Module; sha256: string }> | null = nul
 export function precompileJsEngine(): Promise<{ module: WebAssembly.Module; sha256: string }> {
   runner ??= (async () => {
     const bytes = await readFile(new URL("./wasm/js-runner.wasm", import.meta.url));
-    return { module: await WebAssembly.compile(bytes), sha256: sha256Hex(bytes) };
+    const { module, info } = await prepareModule(bytes);
+    return { module, sha256: info.sha256 };
   })();
   runner.catch(() => (runner = null));
   return runner;
@@ -170,7 +171,7 @@ function prefix(mode: "compile" | "source" | "bytecode", body: Buffer): Buffer {
 
 async function compileText(text: string): Promise<Buffer> {
   const { module } = await precompileJsEngine();
-  const run = await execute(module, prefix("compile", Buffer.from(text)), async () => JSON.stringify({ error: "コンパイル中は使えません" }), COMPILE_LIMIT_MS);
+  const run = await sandbox.run(module, { stdin: prefix("compile", Buffer.from(text)), wallTimeMs: COMPILE_LIMIT_MS });
   if (run.exitCode !== 0) throw new Error(run.logs.at(-1) ?? `コンパイルに失敗しました(${run.exitCode})`);
   return run.stdout;
 }
@@ -260,7 +261,7 @@ export async function runSandboxed(code: string, bindings: SandboxBindings, limi
   try {
     const { module } = await precompileJsEngine();
     const stdin = Buffer.concat([prefix("source", Buffer.from(program(code))), Buffer.from(wasmInput(bindings))]);
-    const run = await execute(module, stdin, hostCalls(bindings, limits, true), limits.wallTimeMs);
+    const run = await sandbox.run(module, { stdin, tools: hostTools(bindings, limits, true), wallTimeMs: limits.wallTimeMs });
     logs = run.logs;
     if (run.exitCode !== 0) return { ok: false, error: logs.at(-1) ?? `JSの実行が止まりました(${run.exitCode})`, logs: logs.slice(0, -1) };
     output = run.stdout.toString("utf8");

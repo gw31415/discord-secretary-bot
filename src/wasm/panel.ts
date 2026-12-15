@@ -6,7 +6,7 @@ import { modalValue } from "../discord/modal.ts";
 import { NS } from "../discord/custom-id.ts";
 import { actionRow, button, discordTime, escapeFence, panelTexts, settingsHomeButton, v2Message } from "../discord/ui.ts";
 import type { Rendered } from "../discord/ui.ts";
-import { MAX_MODULE_BYTES } from "./module.ts";
+import { MAX_MODULE_BYTES } from "wasmsandbox";
 import { ModuleRejected, sizeLabel } from "./registry.ts";
 import type { WasmRegistry } from "./registry.ts";
 import { errorMessage } from "../errors.ts";

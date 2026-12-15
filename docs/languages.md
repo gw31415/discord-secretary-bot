@@ -1,6 +1,6 @@
 # 言語と SDK
 
-wasm-compiler(`compiler/`)を入れてあれば、ビルドしなくてもソースを渡すだけで Wasm モジュールになります。会話で「C で書いて /hello にして」のように頼むと、Botが書き方を読み(`wasm_language_guide`)、コンパイルします(`compile_wasm`)。できるモジュールの ABI は [Wasm](wasm.md#abi) のとおりです。
+[wasmsandbox のコンパイラと Bot 用言語パック](../compiler/README.md)を入れてあれば、ビルドしなくてもソースを渡すだけで Wasm モジュールになります。会話で「C で書いて /hello にして」のように頼むと、Botが書き方を読み(`wasm_language_guide`)、コンパイルします(`compile_wasm`)。できるモジュールの ABI は [Wasm](wasm.md#abi) のとおりです。
 
 ## コンパイルの流れ
 

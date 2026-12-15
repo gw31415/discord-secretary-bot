@@ -1,15 +1,15 @@
-# wasm-compiler
+# wasm-compiler と Bot 用言語パック
 
-Bot から渡されたソースを、ルールで動かせる Wasm モジュール(WASI preview 1 のコマンド、[ABI](../docs/wasm.md#abi) は `secretary/1`)にする別サービスです。Bot のことは何も知らず、Bot とは Unix ソケット上の HTTP+JSON だけでつながります。
+[wasmsandbox](https://github.com/gw31415/wasmsandbox) のコンパイラに、このディレクトリの `languages/` を組み合わせます。Bot から渡されたソースを、ルールで動かせる Wasm モジュール(WASI preview 1 のコマンド、[ABI](../docs/wasm.md#abi) は `secretary/1`)にする別サービスです。Bot のことは何も知らず、Bot とは Unix ソケット上の HTTP+JSON だけでつながります。
 
 | | |
 |---|---|
 | `GET /v1/health` | 動いているか |
 | `GET /v1/languages` | 言語の一覧(用意できているかの `ready` つき) |
 | `GET /v1/languages/<id>/guide` | 書き方の案内(Markdown) |
-| `POST /v1/compile` | `{language, files: [{path, content}], optimize: "size"\|"speed"}` → `{ok: true, wasm(base64)}` か `{ok: false, stage, diagnostics: [{file, line, col, severity, message}]}` |
+| `POST /v1/compile` | `{language, files: [{path, content}], abi: "secretary/1", optimize: "size"\|"speed"}` → `{ok: true, wasm(base64)}` か `{ok: false, stage, diagnostics: [{file, line, col, severity, message}]}` |
 
-一度に1件ずつビルドし、待ちは8件まで。同じ言語・同じソースの結果は覚えておきます。
+一度に1件ずつビルドし、待ちは8件まで。同じ言語パック・ソース・最適化・ABI の結果は覚えておきます。
 
 ## 隔離
 
@@ -28,6 +28,8 @@ Bot から渡されたソースを、ルールで動かせる Wasm モジュー�
 
 ## 入れ方(VPS)
 
+先に対象の clone で `npm ci` を実行してください。下のコマンドは、この版の `deploy/botctl` を設置した後の例です。`botctl compiler install [clone]` は指定した clone（省略時は本番）の固定された依存先から生成 JS と rootfs スクリプトを、同じ clone の `compiler/languages/` から SDK と言語パックを設置します。単に開発用 Bot を更新しても、共有コンパイラは再起動しません。
+
 ```sh
 botctl compiler install        # ユーザー・グループ・/opt/wasm-compiler・systemd ユニット
 botctl compiler rootfs         # mmdebstrap で rootfs/base を作る
@@ -40,11 +42,11 @@ Bot は `/run/wasm-compiler/compiler.sock` があれば自動で使います(`WA
 
 ## 言語を足す
 
-1言語は `languages/<id>/` の1ディレクトリです。サービス本体は言語のことを知らないので、言語を足すのにサービスのコードは変えません。
+1言語は `languages/<id>/` の1ディレクトリです。サービス本体は言語とホストツールのことを知らないので、言語を足すのにサービスのコードは変えません。
 
 | ファイル | 中身 |
 |---|---|
-| `language.json` | id・名前・版・受け付けるパス(正規表現)・入口のファイル・ファイル数・時間・環境変数・同梱のライブラリ、使うツールチェーンと rootfs |
+| `language.json` | id・名前・版・対応 ABI（この Bot は `secretary/1`）・受け付けるパス(正規表現)・入口のファイル・ファイル数・時間・環境変数・同梱のライブラリ、使うツールチェーンと rootfs |
 | `setup.sh` | ツールチェーンを `$DEST` に用意する(ネットワークあり、箱の外) |
 | `prewarm.sh` | 依存やキャッシュを前もってビルドする(箱の中、ネットワークなし、`/toolchain` だけ書ける) |
 | `build.sh` | 箱の中で `/work/src` のソースを `/work/out/module.wasm` にする。エラーは `file:line:col: error: …` の形で出す |
