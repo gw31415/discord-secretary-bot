@@ -13,7 +13,7 @@
 
 ## 隔離
 
-ビルドの中身(build.rs、マクロ、`#include` など)は信用しません。
+ビルドに渡るソース(マクロや `#include` を含む)は信用しません。
 
 - サービスは専用ユーザー `wasmc` で、systemd の制限(`PrivateNetwork`・`ProtectSystem=strict`・`ProtectHome` など、[deploy/wasm-compiler.service](../deploy/wasm-compiler.service))の下で動きます。ソケットに触れるのは `wasm-compiler-clients` グループだけです。
 - ビルドは1回ごとに bubblewrap の使い捨ての箱で動きます。
@@ -35,7 +35,7 @@
 ```sh
 botctl compiler install        # ユーザー・グループ・/opt/wasm-compiler・systemd ユニット
 botctl compiler rootfs         # mmdebstrap で rootfs/base を作る
-botctl compiler setup c rust go moonbit zig nim python
+botctl compiler setup c go moonbit zig nim python
 botctl compiler selftest
 botctl compiler status
 ```

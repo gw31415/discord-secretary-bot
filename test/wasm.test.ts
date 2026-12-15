@@ -381,8 +381,8 @@ async function fakeCompiler(answer: (body: { language: string; files: Array<{ pa
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
       res.setHeader("content-type", "application/json");
-      if (req.url === "/v1/languages") return res.end(JSON.stringify({ languages: [{ id: "rust", name: "Rust", version: "1+abc", entry: ["src/main.rs"], extensions: [".rs"], paths: "^src/([a-z0-9_]+/)*[a-z0-9_]+\\.rs$", maxFiles: 32, libraries: ["serde_json"], ready: true }, { id: "zig", name: "Zig", version: "1", entry: ["main.zig"], extensions: [".zig"], paths: "^main\\.zig$", maxFiles: 1, libraries: [], ready: false }] }));
-      if (req.url === "/v1/languages/rust/guide") return res.end("# Rust でモジュールを書く");
+      if (req.url === "/v1/languages") return res.end(JSON.stringify({ languages: [{ id: "c", name: "C", version: "1+abc", entry: ["main.c"], extensions: [".c"], paths: "^(?:[a-z0-9_]+/)?[a-z0-9_]+\\.c$", maxFiles: 32, libraries: ["cJSON"], ready: true }, { id: "zig", name: "Zig", version: "1", entry: ["main.zig"], extensions: [".zig"], paths: "^main\\.zig$", maxFiles: 1, libraries: [], ready: false }] }));
+      if (req.url === "/v1/languages/c/guide") return res.end("# C でモジュールを書く");
       if (req.url === "/v1/compile") {
         const body = JSON.parse(raw);
         requests.push(body);
@@ -404,23 +404,23 @@ test("a module built from source is checked, held for a while, and kept with its
   const built = printer(JSON.stringify({ reply: "hi" }));
   const fake = await fakeCompiler((body) =>
     body.files[0]!.content.includes("broken")
-      ? { ok: false, stage: "compile", diagnostics: [{ file: "src/main.rs", line: 2, col: 5, severity: "error", message: "mismatched types" }], log: "src/main.rs:2:5: error[E0308]: mismatched types", durationMs: 100, cached: false, language: "rust", version: "1+abc" }
-      : { ok: true, wasm: Buffer.from(built).toString("base64"), sha256: "x", log: "", durationMs: 900, cached: false, language: "rust", version: "1+abc" },
+      ? { ok: false, stage: "compile", diagnostics: [{ file: "main.c", line: 2, col: 5, severity: "error", message: "incompatible types" }], log: "main.c:2:5: error: incompatible types", durationMs: 100, cached: false, language: "c", version: "1+abc" }
+      : { ok: true, wasm: Buffer.from(built).toString("base64"), sha256: "x", log: "", durationMs: 900, cached: false, language: "c", version: "1+abc" },
   );
   try {
     const client = compilerForBot(fake.socket);
-    assert.deepEqual((await client.refresh()).map((l) => l.id), ["rust", "zig"]);
-    assert.deepEqual(client.languages().map((l) => l.id), ["rust"]); // not set up: left out
-    assert.match(await client.guide("rust"), /Rust/);
+    assert.deepEqual((await client.refresh()).map((l) => l.id), ["c", "zig"]);
+    assert.deepEqual(client.languages().map((l) => l.id), ["c"]); // not set up: left out
+    assert.match(await client.guide("c"), /C/);
     const store = new Store(":memory:", randomBytes(32));
     const registry = new WasmRegistry(store, client);
-    const files = [{ path: "src/main.rs", content: "fn main() {}" }];
+    const files = [{ path: "main.c", content: "int main(void) {}" }];
 
-    const failed = await registry.compile("7", "rust", [{ path: "src/main.rs", content: "broken" }]);
+    const failed = await registry.compile("7", "c", [{ path: "main.c", content: "broken" }]);
     assert.ok(!failed.ok);
-    assert.deepEqual(failed.diagnostics.map((d) => `${d.file}:${d.line}`), ["src/main.rs:2"]);
+    assert.deepEqual(failed.diagnostics.map((d) => `${d.file}:${d.line}`), ["main.c:2"]);
 
-    const ok = await registry.compile("7", "rust", files);
+    const ok = await registry.compile("7", "c", files);
     assert.ok(ok.ok);
     assert.deepEqual(fake.requests.map((r) => r.abi), ["secretary/1", "secretary/1"]);
     const sha = ok.module.info.sha256;
@@ -432,17 +432,17 @@ test("a module built from source is checked, held for a while, and kept with its
     // Nothing is kept until asked.
     assert.deepEqual(registry.list("7"), []);
     const { module } = await registry.uploadCompiled("7", "pins", sha);
-    assert.deepEqual(module.source, { language: "rust", files: 1 });
-    assert.deepEqual(registry.source(sha), { language: "rust", version: "1+abc", files });
-    assert.deepEqual(wasmRef(module, registry.source(sha)).source, { language: "rust", files });
+    assert.deepEqual(module.source, { language: "c", files: 1 });
+    assert.deepEqual(registry.source(sha), { language: "c", version: "1+abc", files });
+    assert.deepEqual(wasmRef(module, registry.source(sha)).source, { language: "c", files });
     // A plain upload of the same bytes keeps the sources it already has.
     await registry.upload("7", "pins", ok.module.bytes);
-    assert.deepEqual(registry.list("7")[0]!.source, { language: "rust", files: 1 });
+    assert.deepEqual(registry.list("7")[0]!.source, { language: "c", files: 1 });
 
     // The service being away is said plainly.
     const away = new WasmRegistry(store, compilerForBot("/nonexistent/c.sock"));
-    await assert.rejects(away.compile("7", "rust", files), CompilerUnavailable);
-    await assert.rejects(new WasmRegistry(store).compile("7", "rust", files), CompilerUnavailable);
+    await assert.rejects(away.compile("7", "c", files), CompilerUnavailable);
+    await assert.rejects(new WasmRegistry(store).compile("7", "c", files), CompilerUnavailable);
   } finally {
     fake.close();
   }
@@ -452,35 +452,35 @@ test("compiles are limited per person: one at a time and so many an hour", async
   const { randomBytes } = await import("node:crypto");
   const { Store } = await import("../src/db.ts");
   const { MAX_COMPILES_PER_HOUR, WasmRegistry } = await import("../src/wasm/registry.ts");
-  const outcome = { ok: false, stage: "compile", diagnostics: [], log: "", durationMs: 1, cached: false, language: "rust", version: "1" } as const;
+  const outcome = { ok: false, stage: "compile", diagnostics: [], log: "", durationMs: 1, cached: false, language: "c", version: "1" } as const;
   let release: () => void = () => {};
   const client = { compile: () => new Promise((resolve) => (release = () => resolve(outcome))) };
   const registry = new WasmRegistry(new Store(":memory:", randomBytes(32)), client as never);
-  const files = [{ path: "src/main.rs", content: "" }];
-  const first = registry.compile("7", "rust", files);
-  await assert.rejects(registry.compile("7", "rust", files), /前のコンパイル/);
+  const files = [{ path: "main.c", content: "" }];
+  const first = registry.compile("7", "c", files);
+  await assert.rejects(registry.compile("7", "c", files), /前のコンパイル/);
   release();
   await first;
   const instant = { compile: async () => outcome };
   const limited = new WasmRegistry(new Store(":memory:", randomBytes(32)), instant as never);
-  for (let i = 0; i < MAX_COMPILES_PER_HOUR; i++) await limited.compile("7", "rust", files);
-  await assert.rejects(limited.compile("7", "rust", files), /1時間/);
+  for (let i = 0; i < MAX_COMPILES_PER_HOUR; i++) await limited.compile("7", "c", files);
+  await assert.rejects(limited.compile("7", "c", files), /1時間/);
   // Someone else still can.
-  await limited.compile("8", "rust", files);
+  await limited.compile("8", "c", files);
 });
 
 test("the agent compiles, reads the errors, and keeps or runs what it built", async () => {
   const { readTools } = await import("../src/agent/tools.ts");
   const built = printer(JSON.stringify({ reply: "built" }));
   const prepared = await prepareModule(built);
-  const fresh = { ownerId: "1", bytes: prepared.bytes, info: prepared.info, source: { language: "rust", version: "1+abc", files: [{ path: "src/main.rs", content: "fn main() {}" }] }, expires: Date.now() + 60_000 };
+  const fresh = { ownerId: "1", bytes: prepared.bytes, info: prepared.info, source: { language: "c", version: "1+abc", files: [{ path: "main.c", content: "int main(void) {}" }] }, expires: Date.now() + 60_000 };
   const compiled: Array<{ language: string; files: Array<{ path: string; content: string }> }> = [];
   const kept: string[] = [];
-  const message = { id: "5", author: { id: "1" }, attachments: [{ id: "a", filename: "main.rs", size: 12, url: "https://cdn/main.rs" }] };
+  const message = { id: "5", author: { id: "1" }, attachments: [{ id: "a", filename: "main.c", size: 12, url: "https://cdn/main.c" }] };
   const reader = { guild: { id: "1" }, scope: { speakerId: "1", channelId: "10" }, get: async (route: string) => (route === "/channels/10/messages/5" ? message : null) } as never;
   const tools = readTools(reader, {
     images: false,
-    fetch: (async () => new Response("fn main() { attached }")) as never,
+    fetch: (async () => new Response("int main(void) { attached }")) as never,
     rules: {
       list: () => [],
       runs: () => null,
@@ -489,12 +489,12 @@ test("the agent compiles, reads the errors, and keeps or runs what it built", as
         upload: async () => { throw new Error("not here"); },
         load: async () => { throw new Error("not here"); },
         compiler: {
-          languages: () => [{ id: "rust", name: "Rust", version: "1", entry: ["src/main.rs"], extensions: [".rs"], paths: "^src/([a-z0-9_]+/)*[a-z0-9_]+\\.rs$", maxFiles: 32, libraries: ["serde_json"], ready: true }],
+          languages: () => [{ id: "c", name: "C", version: "1", entry: ["main.c"], extensions: [".c"], paths: "^(?:[a-z0-9_]+/)?[a-z0-9_]+\\.c$", maxFiles: 32, libraries: ["cJSON"], ready: true }],
           guide: async () => "# guide",
           compile: async (language, files) => {
             compiled.push({ language, files });
             return files[0]!.content.includes("broken")
-              ? { ok: false, stage: "compile", diagnostics: [{ file: "src/main.rs", line: 1, col: 13, severity: "error", message: "cannot find value `broken`" }], log: "error: could not compile", durationMs: 50, cached: false, language: "rust", version: "1" }
+              ? { ok: false, stage: "compile", diagnostics: [{ file: "main.c", line: 1, col: 13, severity: "error", message: "use of undeclared identifier `broken`" }], log: "error: could not compile", durationMs: 50, cached: false, language: "c", version: "1" }
               : { ok: true, module: fresh, log: "", durationMs: 1200, cached: false };
           },
           fresh: (ref) => {
@@ -503,32 +503,32 @@ test("the agent compiles, reads the errors, and keeps or runs what it built", as
           },
           keep: async (name, ref) => {
             kept.push(`${name}:${ref}`);
-            return { module: { ownerId: "1", sha256: prepared.info.sha256, name, size: prepared.bytes.length, info: prepared.info, createdAt: "2026-10-25T09:00:00Z", source: { language: "rust", files: 1 } }, replaced: 0 };
+            return { module: { ownerId: "1", sha256: prepared.info.sha256, name, size: prepared.bytes.length, info: prepared.info, createdAt: "2026-10-25T09:00:00Z", source: { language: "c", files: 1 } }, replaced: 0 };
           },
         },
       },
     },
   });
   const compile = tools.find((t) => t.name === "compile_wasm")!;
-  const guide = ((await tools.find((t) => t.name === "wasm_language_guide")!.execute("t", { language: "rust" })).content[0] as { text: string }).text;
+  const guide = ((await tools.find((t) => t.name === "wasm_language_guide")!.execute("t", { language: "c" })).content[0] as { text: string }).text;
   assert.match(guide, /^# guide\n\n# secretary\.call の受け渡し/);
   assert.match(guide, /int32_t call\(/);
   assert.match(guide, /^## ホスト関数$/m);
-  assert.match(compile.description, /rust\(Rust/);
+  assert.match(compile.description, /c\(C/);
 
-  const failed = (await compile.execute("t", { language: "rust", files: [{ path: "src/main.rs", content: "fn main() { broken }" }] })).content[0] as { text: string };
+  const failed = (await compile.execute("t", { language: "c", files: [{ path: "main.c", content: "int main(void) { broken }" }] })).content[0] as { text: string };
   assert.match(failed.text, /コンパイルできませんでした/);
-  assert.match(failed.text, /src\/main\.rs:1:13: error: cannot find value `broken`/);
+  assert.match(failed.text, /main\.c:1:13: error: use of undeclared identifier `broken`/);
 
-  // An attached main.rs goes where Rust expects it.
-  const ok = (await compile.execute("t", { language: "rust", message_id: "5" })).content[0] as { text: string };
-  assert.deepEqual(compiled.at(-1)!.files, [{ path: "src/main.rs", content: "fn main() { attached }" }]);
+  // An attached main.c is kept at the C pack’s entry path.
+  const ok = (await compile.execute("t", { language: "c", message_id: "5" })).content[0] as { text: string };
+  assert.deepEqual(compiled.at(-1)!.files, [{ path: "main.c", content: "int main(void) { attached }" }]);
   assert.match(ok.text, new RegExp(`sha256 ${prepared.info.sha256}`));
-  await assert.rejects(compile.execute("t", { language: "cobol", files: [] }), /cobol/);
+  await assert.rejects(compile.execute("t", { language: "rust", files: [{ path: "src/main.rs", content: "" }] }), /rust/);
 
   const run = tools.find((t) => t.name === "run_wasm")!;
   const ran = (await run.execute("t", { compiled: prepared.info.sha256.slice(0, 12) })).content[0] as { text: string };
-  assert.match(ran.text, /コンパイルした rust のモジュール.*終了コード 0/);
+  assert.match(ran.text, /コンパイルした c のモジュール.*終了コード 0/);
   assert.match(ran.text, /"reply":"built"/);
 
   const register = tools.find((t) => t.name === "register_wasm")!;
@@ -546,8 +546,8 @@ test("a compiled Wasm rule shows its source on the rule's code page", async () =
   } as unknown as import("../src/rules/types.ts").Rule;
   const base = { rule, userId: "u1", page: "source" as const, runs: [], can: { enable: true, disable: true, remove: true, owner: true } };
   const text = (r: unknown) => JSON.stringify(r);
-  const compiled = text(detailView({ ...base, wasmSource: { language: "rust", version: "1", files: [{ path: "src/main.rs", content: "fn main() { greet(); }" }] } }, (id) => id));
-  assert.match(compiled, /```rust\\nfn main\(\) \{ greet\(\); \}/);
+  const compiled = text(detailView({ ...base, wasmSource: { language: "c", version: "1", files: [{ path: "main.c", content: "int main(void) { greet(); }" }] } }, (id) => id));
+  assert.match(compiled, /```c\\nint main\(void\) \{ greet\(\); \}/);
   assert.match(compiled, /ファイルで/);
   const uploaded = text(detailView(base, (id) => id));
   assert.match(uploaded, /ソースはありません/);
@@ -576,8 +576,8 @@ test("the Wasm section opens with one sentence and the usage, and each screen en
   };
   const module = {
     ownerId: "u1", sha256: "ab".repeat(32), name: "hello", size: 1234, createdAt: new Date(0).toISOString(),
-    info: { memory: { min: 1, max: 16 }, producers: ["rustc"], imports: ["wasi_snapshot_preview1.fd_write"] },
-    source: { language: "rust", files: 1 },
+    info: { memory: { min: 1, max: 16 }, producers: ["clang"], imports: ["wasi_snapshot_preview1.fd_write"] },
+    source: { language: "c", files: 1 },
   } as unknown as import("../src/db.ts").WasmModule;
 
   const empty = parts(homeView([], () => 0));
@@ -586,7 +586,7 @@ test("the Wasm section opens with one sentence and the usage, and each screen en
   assert.ok(!empty.some((p) => p.includes("上限")));
   assert.deepEqual(empty.slice(-2), ["[buttons: Wasmを登録]", "[buttons: ← 設定のトップへ]"]);
   // The sentence names the source only where a compiler can take it.
-  assert.equal(parts(homeView([], () => 0, undefined, ["rust"]))[1], "Botに .wasm かソースを渡すか、「Wasmを登録」で登録します");
+  assert.equal(parts(homeView([], () => 0, undefined, ["c"]))[1], "Botに .wasm かソースを渡すか、「Wasmを登録」で登録します");
   assert.ok(!parts(homeView([], () => 0, "登録中…", [], true)).some((p) => p.includes("Wasmを登録]")));
   const many = Array.from({ length: 30 }, (_, i) => ({ ...module, sha256: `${i}`.padStart(64, "0"), name: `m${i}` }));
   assert.ok(parts(homeView(many, () => 0)).includes("[select: モジュールを開く(30個中25個)]"));
@@ -595,9 +595,9 @@ test("the Wasm section opens with one sentence and the usage, and each screen en
 
   const detail = parts(detailView(module, true, [{ name: "あいさつ", enabled: true, guildId: "g", mine: true }, { name: "停止", enabled: false, guildId: "g", mine: false }], false, "名前を変えました。この名前でルールに使えます"));
   // A compiled module shows its size, source and when it came; the technical facts are at the end of its source.
-  assert.equal(detail[1], "**大きさ**: 1KB\n**ソース**: rust・1ファイル(Botがコンパイル)\n**登録**: <t:0:R>");
-  const source = parts(sourceView(module, { language: "rust", version: "1", files: [{ path: "src/main.rs", content: "fn main() {}" }] }));
-  assert.match(source.at(-2)!, /^\*\*sha256\*\*: `(ab)+`\n\*\*メモリ\*\*: .*\n\*\*ビルド\*\*: rustc\n\*\*インポート\*\*: `wasi_snapshot_preview1.fd_write`$/);
+  assert.equal(detail[1], "**大きさ**: 1KB\n**ソース**: c・1ファイル(Botがコンパイル)\n**登録**: <t:0:R>");
+  const source = parts(sourceView(module, { language: "c", version: "1", files: [{ path: "main.c", content: "int main(void) {}" }] }));
+  assert.match(source.at(-2)!, /^\*\*sha256\*\*: `(ab)+`\n\*\*メモリ\*\*: .*\n\*\*ビルド\*\*: clang\n\*\*インポート\*\*: `wasi_snapshot_preview1.fd_write`$/);
   // An uploaded module has no source screen, so they stay on its own.
   const uploaded = parts(detailView({ ...module, source: null } as never, true, []));
   assert.match(uploaded[1]!, /\*\*sha256\*\*.*\n.*\*\*インポート\*\*/s);
@@ -605,5 +605,5 @@ test("the Wasm section opens with one sentence and the usage, and each screen en
   assert.equal(detail[2], "**使っているルール**\n🟢 動作中 · あいさつ\n⏸️ 停止中 · 停止(ほかの人のルール)");
   assert.deepEqual(detail.slice(3), ["[buttons: ソースを見る]", "---", "-# 名前を変えました。この名前でルールに使えます", "[buttons: 名前を変える | 削除]", "[buttons: ← 一覧へ]"]);
   assert.ok(parts(detailView(module, true, [], true)).includes("⚠️ 「hello」を削除します"));
-  assert.equal(parts(sourceView(module, { language: "rust", version: "1", files: [{ path: "src/main.rs", content: "fn main() {}" }] })).at(-1), "[buttons: ← hello へ]");
+  assert.equal(parts(sourceView(module, { language: "c", version: "1", files: [{ path: "main.c", content: "int main(void) {}" }] })).at(-1), "[buttons: ← hello へ]");
 });

@@ -662,7 +662,7 @@ function wasmTools(reader: Reader, wasm: WasmTools, fetchFn: typeof fetch): Agen
 
 const MAX_SOURCE_BYTES = 256 * 1024;
 
-/** Source files attached to a message, placed where the language expects them (main.rs → src/main.rs). */
+/** Source files attached to a message, placed where the language expects them. */
 async function attachedSources(reader: Reader, ref: { message_id: string; channel_id?: string | undefined }, language: CompilerLanguage, fetchFn: typeof fetch): Promise<SourceFile[]> {
   const channelId = ref.channel_id ?? reader.scope.channelId;
   const message = (await reader.get(`/channels/${channelId}/messages/${ref.message_id}`, {})) as APIMessage | null;
@@ -714,7 +714,7 @@ function compileTools(reader: Reader, compiler: NonNullable<WasmTools["compiler"
       label: "Wasmにコンパイル",
       description: [
         `ソースを Wasm モジュールにコンパイルします。言語: ${summary}。`,
-        "コンパイルは Bot とは別のコンパイラで、ネットワークなしの箱の中で行われます。送れるのはソースファイルだけで、Cargo.toml・go.mod・build.rs などのビルド設定や追加のライブラリは指定できません。書く前に wasm_language_guide で書き方を確かめます。ABI やホスト関数の細かい決まりは read_docs の wasm と languages にあります。",
+        "コンパイルは Bot とは別のコンパイラで、ネットワークなしの箱の中で行われます。送れるのはソースファイルだけです。ビルド方法と依存ライブラリは言語パックで決まり、利用者は変更できません。書く前に wasm_language_guide で書き方を確かめます。ABI やホスト関数の細かい決まりは read_docs の wasm と languages にあります。",
         "ソースは files に書くか、メッセージに添付されたソース(message_id)を使います。失敗したらエラーの場所と内容が返るので、直してもう一度呼びます。",
         `できたモジュールは${FRESH_TTL_MS / 60000}分だけ保持されます。一度動かすなら run_wasm の compiled に、ルールやコマンドに使うなら register_wasm の compiled と name で登録して(ソースも保存されます)、rules の wasm にその名前を入れます。`,
       ].join("\n"),

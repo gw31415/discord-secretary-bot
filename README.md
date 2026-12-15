@@ -16,8 +16,8 @@
 | 会話で「〜したら〜して」 | イベントルール(自動化)やギルドコマンドを作る。必要な変更と一緒に1回の承認で登録 |
 | `/settings` | APIキー、モデル(言語モデル・判定モデルと用途別のモデル)、Webツール、読み取りの範囲 |
 | `/settings` の「ルール」 | ルールの一覧・停止・再開・削除・ドライラン・実行履歴・監査ログ・緊急停止 |
-| 会話に `.wasm` を添付 | 自分でビルドした Wasm モジュール(Go・Rust など)を一度だけ動かす、またはBotと相談しながら登録してルールやコマンドのコードとして使う。`/settings` の「Wasm」からも登録でき、一覧・名前変更・削除もそこで([docs/wasm.md](docs/wasm.md)) |
-| 会話で「C で書いて」 | C/C++・Rust・Go・MoonBit・Zig・Nim・Python(MicroPython)のソースを Bot が別サービスのコンパイラで Wasm にし、試したりルールにしたりする([docs/languages.md](docs/languages.md)) |
+| 会話に `.wasm` を添付 | 自分でビルドした Wasm モジュール(言語を問わず、対応する WASI コマンド)を一度だけ動かす、またはBotと相談しながら登録してルールやコマンドのコードとして使う。`/settings` の「Wasm」からも登録でき、一覧・名前変更・削除もそこで([docs/wasm.md](docs/wasm.md)) |
+| 会話で「C で書いて」 | C/C++・Go・MoonBit・Zig・Nim・Python(MicroPython)のソースを Bot が別サービスのコンパイラで Wasm にし、試したりルールにしたりする([docs/languages.md](docs/languages.md)) |
 
 使い方と API の詳しい説明は [docs/](docs/README.md) にあります。会話、`/settings`、ルール、JavaScript の API、Wasm の ABI、言語と SDK、書き込み操作の一覧に分けています。
 
@@ -109,7 +109,7 @@ src/
   wasm/      wasmsandbox の設定・Bot のツールと権限・モジュール管理
   sandbox.ts JavaScript を js-runner.wasm で動かす
 wasm/js-runner/  JS エンジン(QuickJS)を Wasm にするビルド
-examples/wasm/   Go・Rust のモジュールの例
+examples/wasm/   Go のモジュールの例
 compiler/        この Bot 用の言語パック・SDK (languages/<id>/)
 ```
 

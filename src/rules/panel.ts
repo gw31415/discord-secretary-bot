@@ -72,7 +72,7 @@ export type { Rendered };
 
 /** The code fence's language for a compiled module's source. */
 export function fenceLanguage(language: string): string {
-  return language === "c" ? "c" : language === "rust" ? "rust" : language === "go" ? "go" : "";
+  return language === "c" || language === "go" ? language : "";
 }
 
 /** A compiled module's source files, cut to `max` characters in all. */

@@ -154,7 +154,6 @@ Wasm のルールは state を書くかどうかが前もって分からない�
 各言語の SDK を使う例は [言語と SDK](languages.md) にあります。SDK を使わない例もあります。
 
 - [examples/wasm/go](../examples/wasm/go): `GOOS=wasip1 GOARCH=wasm go build -o hello.wasm .`
-- [examples/wasm/rust](../examples/wasm/rust): `cargo build --release --target wasm32-wasip1`
 
 ## JS エンジンのビルド
 

@@ -52,7 +52,7 @@ export interface SummarizeInput {
   model: Model<Api>;
   apiKey: string;
   code: string;
-  /** Source compiled to Wasm (a compiler language id such as "rust"); JavaScript when absent. */
+  /** Source compiled to Wasm (a compiler language id such as "go"); JavaScript when absent. */
   language?: string;
   /** "rule": the code runs on every event of `trigger`, reading it as `event`. */
   subject?: { kind: "plan" } | { kind: "rule"; trigger: string };

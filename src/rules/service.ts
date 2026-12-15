@@ -683,7 +683,7 @@ export class RuleService {
     const json = JSON.stringify({ trigger: definition.trigger, allow: definition.allow, params: definition.params ?? null }, null, 2);
     const { program } = definition;
     const source = this.#wasmSource(definition).wasmSource;
-    // Discord file names have no directories, so src/main.rs goes out as src_main.rs.
+    // Discord file names have no directories, so lib/messages.go goes out as lib_messages.go.
     const code = program.kind === "js"
       ? [{ name: "rule.js", data: Buffer.from(program.code) }]
       : source

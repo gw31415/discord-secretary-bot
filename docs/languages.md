@@ -11,7 +11,7 @@
 
 確認ダイアログと `/settings` の「Wasm」では、sha256 の代わりにこのソースが見られます。
 
-- 渡せるのはソースだけです。Cargo.toml・go.mod・moon.pkg・build.zig・nim.cfg・build.rs などのビルド設定と、依存の追加(pip のパッケージを含む)はできません。
+- 渡せるのはソースだけです。ビルド方法と依存ライブラリは言語パックで決まり、`build.zig` などでの変更や、pip パッケージの追加はできません。
 - ソースは合計256KB まで、ファイルは32個までです。
 - コンパイルは1人1件ずつ、1時間に30回までです。同じ言語・同じソースの結果は覚えておき、2回目からはすぐに返します(回数にも数えません)。
 - 最適化は既定でサイズ優先です。速さ優先も選べます。
@@ -24,7 +24,6 @@
 |---|---|---|---|---|---|---|
 | `c` | C/C++ | wasi-sdk 25(clang) | `main.c`・`main.cpp`・`main.cc` | `.c` `.h` `.cc` `.cpp` `.hpp`。最上位か1階層下 | 標準ライブラリ、cJSON 1.7.18 | 60秒 |
 | `go` | Go(TinyGo) | TinyGo 0.43(Go 1.25) | `main.go` | `.go`。サブパッケージ可 | 標準ライブラリ(TinyGo の対応範囲) | 180秒 |
-| `rust` | Rust | Rust 1.90、wasm32-wasip1 | `src/main.rs` | `src/` の下の `.rs` | 標準ライブラリ、serde(derive)、serde_json | 180秒 |
 | `moonbit` | MoonBit | MoonBit 0.10.17、`--target wasm` | `main.mbt` | 同じパッケージの `.mbt` だけ | moonbitlang/core | 120秒 |
 | `nim` | Nim | Nim 2.2.12 → wasi-sdk 25 の clang | `main.nim` | `.nim`。サブディレクトリ可 | 標準ライブラリ(ファイル・ネットワーク・プロセス・スレッドを使わないもの) | 120秒 |
 | `python` | Python(MicroPython) | MicroPython 1.29 → wasi-sdk 25 の clang、binaryen 133 | `main.py` | `.py`。サブディレクトリ可 | 組み込みモジュール(json・re・math・time など)と micropython-lib(itertools・functools・datetime・collections など、使ったものだけ入る) | 60秒 |
@@ -74,20 +73,6 @@ secretary.Output(result any) error
 ```
 
 案内と例: [compiler/languages/go/guide.md](../compiler/languages/go/guide.md)
-
-### Rust
-
-`mod secretary;` で使えます。`src/secretary.rs` を自分で置かなければ自動で入ります。スレッドはなく、`panic` は失敗になります。
-
-```rust
-secretary::input() -> serde_json::Value
-secretary::call(request: Value) -> Result<Value, String>
-secretary::get(route: &str) -> Result<Value, String>
-secretary::get_with(route: &str, query: Value) -> Result<Value, String>
-secretary::output(result: Value)
-```
-
-案内と例: [compiler/languages/rust/guide.md](../compiler/languages/rust/guide.md)
 
 ### MoonBit
 
@@ -154,7 +139,6 @@ secretary.last_error                     // error.HostRefused のときの理由
 | 言語 | ビルド |
 |---|---|
 | Go | `GOOS=wasip1 GOARCH=wasm go build -o hello.wasm .`(または TinyGo の `-target=wasip1`) |
-| Rust | `cargo build --release --target wasm32-wasip1` |
 | C/C++ | wasi-sdk の clang(`--target=wasm32-wasip1`) |
 | Zig | `zig build-exe -target wasm32-wasi` |
 
@@ -172,8 +156,8 @@ Botとコンパイラは Unix ソケット(既定 `/run/wasm-compiler/compiler.s
 | `POST /v1/compile` | 下の要求と応答 |
 
 ```json
-{ "language": "rust", "abi": "secretary/1", "optimize": "size",
-  "files": [{ "path": "src/main.rs", "content": "…" }] }
+{ "language": "c", "abi": "secretary/1", "optimize": "size",
+  "files": [{ "path": "main.c", "content": "…" }] }
 ```
 
 - 成功: `{ ok: true, wasm(base64), sha256, log, durationMs, cached, language, version }`
