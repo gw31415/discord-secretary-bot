@@ -16,7 +16,7 @@ import type { RespondInput, RespondResult } from "./agent/respond.ts";
 import type { Judgement } from "./agent/judge.ts";
 import type { ChooseInput, ReactionChoice } from "./agent/react.ts";
 import { CONFIDENCE_THRESHOLD } from "./agent/judge.ts";
-import { chatModelFor, findChatModel, judgeModelFor, judgeRef } from "./llm/models.ts";
+import { PROVIDERS, chatModelFor, findChatModel, judgeModelFor, judgeRef } from "./llm/models.ts";
 import { llmCoder } from "./agent/coder.ts";
 import { decideFor } from "./agent/decide.ts";
 import { toUploadable } from "./media.ts";
@@ -128,12 +128,40 @@ export function setupNotice(settingsCommandId?: string): string {
   return `このBotと話すには、サーバーで ${settingsCommand(settingsCommandId)} を実行して、APIキーと言語モデルを設定してください。`;
 }
 
-/** Why a reply could not be made: a 4xx is the key's or the model's, which /settings fixes; anything else in short. */
-export function replyFailure(reason: string, settingsCommandId?: string): string {
+/**
+ * Why a reply could not be made: a 4xx is the key's or the model's, which /settings fixes; anything else in short.
+ * A 4xx names the provider and quotes what it said, since one status means different things
+ * (Z.AI answers 429 both for a rate limit and for a plan with no balance left).
+ */
+export function replyFailure(reason: string, settingsCommandId?: string, providerLabel = "LLM"): string {
   if (isTransient(reason)) return "LLMとの通信が切れて答えられませんでした。少し待ってから話しかけてください。";
   const status = CLIENT_ERROR.exec(reason)?.[1];
-  if (status) return `応答を作れませんでした(LLMのエラー ${status})。${settingsCommand(settingsCommandId)} のキーとモデルを確かめてください。`;
+  if (status) {
+    const said = providerMessage(reason.replace(CLIENT_ERROR, ""));
+    const quote = said ? `「${truncate(said, 120)}」` : "";
+    return `応答を作れませんでした(${providerLabel} のエラー ${status}${quote})。${settingsCommand(settingsCommandId)} のキーとモデルを確かめてください。`;
+  }
   return `応答を作れませんでした。${sentence(truncate(reason.trim(), 100))}`;
+}
+
+/** The provider's own words from an error body: its JSON `message` or `error` when it sent JSON, else the text. */
+function providerMessage(body: string): string {
+  const text = body.replace(/^\s*:?\s*/, "").trim();
+  try {
+    const parsed: unknown = JSON.parse(text);
+    const found = messageIn(parsed);
+    if (found !== undefined) return found.replace(/\s+/g, " ").trim();
+  } catch {
+    // Not JSON: the text is the message.
+  }
+  return text.replace(/\s+/g, " ");
+}
+
+function messageIn(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as Record<string, unknown>;
+  return messageIn(record.message) ?? messageIn(record.error);
 }
 
 interface ChannelContext {
@@ -603,7 +631,7 @@ export class Conversations {
     } catch (e) {
       const reason = errorMessage(e);
       this.deps.log(`応答の生成に失敗 (${input.replyToId})`, e);
-      text = replyFailure(reason, store.getMeta(SETTINGS_COMMAND_ID));
+      text = replyFailure(reason, store.getMeta(SETTINGS_COMMAND_ID), PROVIDERS[ref.provider].label);
       detail = {
         ...detail,
         error: reason.slice(0, 500),
