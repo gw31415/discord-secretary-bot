@@ -27,7 +27,12 @@ echo "$BSUM  $TMP/binaryen.tar.gz" | sha256sum -c -
 mkdir -p "$DEST/micropython" "$DEST/wasi-sdk" "$DEST/binaryen"
 tar --no-same-owner -xJf "$TMP/mp.tar.xz" -C "$DEST/micropython" --strip-components=1
 tar --no-same-owner -xzf "$TMP/sdk.tar.gz" -C "$DEST/wasi-sdk" --strip-components=1
-tar --no-same-owner -xzf "$TMP/binaryen.tar.gz" -C "$DEST/binaryen" --strip-components=1
+# Only wasm-opt runs per build. Keep any dynamic libraries from the release,
+# not its compiler headers, static archives or other command-line tools.
+tar --no-same-owner --exclude='*/include' --exclude='*/lib/*.a' -xzf "$TMP/binaryen.tar.gz" \
+  -C "$DEST/binaryen" --strip-components=1
+find "$DEST/binaryen/bin" -mindepth 1 -maxdepth 1 -type f ! -name wasm-opt -delete
+test -x "$DEST/binaryen/bin/wasm-opt"
 # GitHub's source tarballs are not byte-stable, so pin micropython-lib by commit instead.
 git -c advice.detachedHead=false clone -q --depth 1 --branch "$LIB" https://github.com/micropython/micropython-lib "$TMP/lib"
 [ "$(git -C "$TMP/lib" rev-parse HEAD)" = "$LIBREV" ] || { echo "micropython-lib $LIB is not $LIBREV" >&2; exit 1; }

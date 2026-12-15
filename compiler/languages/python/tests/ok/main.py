@@ -1,8 +1,10 @@
 import itertools
+from bisect import bisect_right
 from collections import defaultdict
 import secretary
 from util import words
 
+assert bisect_right([1, 2, 2], 2) == 3
 data = secretary.input()
 name = "このサーバー"
 try:

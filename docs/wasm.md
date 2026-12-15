@@ -157,6 +157,6 @@ Wasm のルールは state を書くかどうかが前もって分からない�
 
 ## JS エンジンのビルド
 
-`wasm/js-runner/build.sh` が wasi-sdk と QuickJS-ng を取ってきて `src/wasm/js-runner.wasm` を作ります。結果はリポジトリに入れてあるので、Bot の起動や配布にビルドは要りません。ルールのコードは初回(または起動時)に QuickJS のバイトコードへコンパイルして DB に保存し、以後はそれを読み込んで動かします。
+`wasm/js-runner/build.sh` が wasi-sdk と QuickJS-ng を取ってきて `src/wasm/js-runner.wasm` を作ります。結果はリポジトリに入れてあるので、Bot の起動や配布にビルドは要りません。 ビルドはサイズを優先します（`-Os -flto`）。導入済みの WASI SDK 25 があれば `WASI_SDK` でそのディレクトリを指定できます。ルールのコードは初回(または起動時)に QuickJS のバイトコードへコンパイルして DB に保存し、以後はそれを読み込んで動かします。
 
 JS エンジンはふつうのモジュールの入力の前に1行のヘッダー `{"mode":"source"|"bytecode"|"compile","size":N}` と N バイトのプログラムを読みます。入力の各項目はグローバル変数になり、プログラムが返した文字列が標準出力になります。
