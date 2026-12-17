@@ -45,7 +45,7 @@ export const REACTION_REPLY_WINDOW_MS = 24 * 60 * 60_000;
 const DISCORD_LIMIT = 2000;
 
 export interface ConversationDeps {
-  store: Store;
+  store: Pick<Store, "settings" | "meta" | "log" | "conversations">;
   selfId: () => string;
   botName: () => string;
   now: () => number;
@@ -232,11 +232,11 @@ export class Conversations {
     const { store } = this.deps;
     if (message.author.bot || message.webhook_id) return { kind: "ignore" };
     const direct = this.isDirect(message);
-    const conv = store.getConversation(message.channel_id);
+    const conv = store.conversations.getConversation(message.channel_id);
     const awake = conv !== undefined && conv.awakeUntil > this.deps.now();
     if (!direct && !awake && !this.#quietReply(message)) return { kind: "ignore" };
 
-    if (!setupStatus(store, message.author.id).complete) {
+    if (!setupStatus(store.settings, message.author.id).complete) {
       // Unregistered speakers are never judged; a mention gets one DM per session.
       if (!direct) return { kind: "ignore" };
       const key = `${message.channel_id}:${message.author.id}`;
@@ -267,11 +267,11 @@ export class Conversations {
       case "ignore":
         return;
       case "notify-unregistered": {
-        const conv = this.deps.store.getConversation(message.channel_id);
+        const conv = this.deps.store.conversations.getConversation(message.channel_id);
         const until = Math.max(conv?.awakeUntil ?? 0, this.deps.now() + SESSION_MS);
         this.#notified.set(`${message.channel_id}:${message.author.id}`, until);
         // A refused DM (privacy settings) is ignored by design.
-        await this.deps.sendDm(message.author.id, setupNotice(this.deps.store.getMeta(SETTINGS_COMMAND_ID))).catch(() => undefined);
+        await this.deps.sendDm(message.author.id, setupNotice(this.deps.store.meta.getMeta(SETTINGS_COMMAND_ID))).catch(() => undefined);
         return;
       }
       case "judge": {
@@ -300,15 +300,15 @@ export class Conversations {
 
   /** Keeps the channel's conversation awake for another session from now. */
   #extend(channelId: string): void {
-    const latest = this.deps.store.getConversation(channelId);
-    if (latest) this.deps.store.saveConversation({ ...latest, awakeUntil: this.deps.now() + SESSION_MS });
+    const latest = this.deps.store.conversations.getConversation(channelId);
+    if (latest) this.deps.store.conversations.saveConversation({ ...latest, awakeUntil: this.deps.now() + SESSION_MS });
     this.deps.onAwake?.();
   }
 
   async #addressed(transcript: string[], message: GuildMessage): Promise<boolean> {
     const { store } = this.deps;
     const speaker = message.author.id;
-    const found = judgeModelFor(store, speaker, (s) => s.addressee ?? judgeRef(s));
+    const found = judgeModelFor(store.settings, speaker, (s) => s.addressee ?? judgeRef(s));
     if (!found) return false; // The speaker's setup broke; stay quiet rather than guess.
     const verdict = await this.deps.judge({
       model: found.model,
@@ -326,8 +326,8 @@ export class Conversations {
   async #reply(message: GuildMessage, context: ChannelContext, wake: boolean): Promise<void> {
     const { store } = this.deps;
     const speaker = message.author.id;
-    const conv = store.getConversation(message.channel_id);
-    store.saveConversation({
+    const conv = store.conversations.getConversation(message.channel_id);
+    store.conversations.saveConversation({
       channelId: message.channel_id,
       startedBy: wake || !conv ? speaker : conv.startedBy,
       awakeUntil: this.deps.now() + SESSION_MS,
@@ -357,7 +357,7 @@ export class Conversations {
   /** The speaker's reaction model, or without one their judge model (or language model). */
   #reactionModel(userId: string): { model: JudgeModel; apiKey: string; label: string } | null {
     const { store } = this.deps;
-    const found = judgeModelFor(store, userId, (s) => s.reaction ?? judgeRef(s));
+    const found = judgeModelFor(store.settings, userId, (s) => s.reaction ?? judgeRef(s));
     return found && { model: found.model, apiKey: found.apiKey, label: `${found.ref.provider}/${found.ref.model}` };
   }
 
@@ -375,7 +375,7 @@ export class Conversations {
       deps.log(`リアクションに失敗したので文章で返します (${message.id})`, e);
       return false;
     }
-    deps.store.audit({ kind: "user", userId: message.author.id, via: "conversation" }, "conversation.react", {
+    deps.store.log.audit({ kind: "user", userId: message.author.id, via: "conversation" }, "conversation.react", {
       channelId: message.channel_id,
       messageId: message.id,
       emoji: choice.emoji,
@@ -409,7 +409,7 @@ export class Conversations {
     const guildId = data.guild_id;
     if (!guildId || !deps.chooseReaction || !deps.fetchMessage) return;
     // Unregistered people get no DM for a reaction; only a mention invites them.
-    if (!setupStatus(store, data.user_id).complete) return;
+    if (!setupStatus(store.settings, data.user_id).complete) return;
     const chooser = this.#reactionModel(data.user_id);
     if (!chooser) return;
     const [reacted, before] = await Promise.all([deps.fetchMessage(data.channel_id, data.message_id), deps.fetchBefore(data.channel_id, data.message_id, CONTEXT_MESSAGES)]);
@@ -417,9 +417,9 @@ export class Conversations {
     const choice = await deps.chooseReaction({ model: chooser.model, apiKey: chooser.apiKey, botName: deps.botName(), transcript, message: line, kind: "reaction" });
     if (choice.action !== "reply") return;
 
-    const conv = store.getConversation(data.channel_id);
+    const conv = store.conversations.getConversation(data.channel_id);
     const awake = conv !== undefined && conv.awakeUntil > deps.now();
-    store.saveConversation({ channelId: data.channel_id, startedBy: awake ? conv!.startedBy : data.user_id, awakeUntil: deps.now() + SESSION_MS });
+    store.conversations.saveConversation({ channelId: data.channel_id, startedBy: awake ? conv!.startedBy : data.user_id, awakeUntil: deps.now() + SESSION_MS });
     deps.onAwake?.();
     await this.#answer({
       guildId,
@@ -441,7 +441,7 @@ export class Conversations {
   revise(input: { plan: Plan; channelId: string; messageId: string; instruction: string }): Promise<void> {
     const { plan } = input;
     const speaker = plan.actor.userId;
-    if (!setupStatus(this.deps.store, speaker).complete) {
+    if (!setupStatus(this.deps.store.settings, speaker).complete) {
       return Promise.reject(new Error("/settings の設定が済んでいません"));
     }
     const run = async () => {
@@ -492,16 +492,16 @@ export class Conversations {
   }): Promise<void> {
     const { store } = this.deps;
     const { speaker, channelId } = input;
-    const settings = store.getSettings(speaker);
+    const settings = store.settings.getSettings(speaker);
     const ref = settings.response!;
     const model = findChatModel(ref.provider, ref.model)!;
-    const apiKey = store.getApiKey(speaker, ref.provider)!;
-    const code = chatModelFor(store, speaker, (s) => s.code);
+    const apiKey = store.settings.getApiKey(speaker, ref.provider)!;
+    const code = chatModelFor(store.settings, speaker, (s) => s.code);
     const codeRef = code?.ref;
     // A coding model whose key was removed falls back to the response model.
     const coder = code ? llmCoder(code.model, code.apiKey) : undefined;
     const web = this.deps.webSearch
-      ? resolveWebAccess(settings.web, ref.provider, (p) => store.getApiKey(speaker, p), speaker)
+      ? resolveWebAccess(settings.web, ref.provider, (p) => store.settings.getApiKey(speaker, p), speaker)
       : null;
     const reader = this.deps.makeReader({ guildId: input.guildId, channelId, speakerId: speaker });
     // Asked only when the agent finds it needs more than the channel's audience may see.
@@ -509,7 +509,7 @@ export class Conversations {
     const askWiden = this.deps.askWiden;
     const widen = askWiden
       ? async (reason: string) => {
-          if (store.getSettings(speaker).readScope === "always") {
+          if (store.settings.getSettings(speaker).readScope === "always") {
             widened = "always";
             return true;
           }
@@ -555,7 +555,7 @@ export class Conversations {
         web,
         inbox,
         coder,
-        decide: decideFor(store, speaker),
+        decide: decideFor(store.settings, speaker),
         ...(this.deps.react ? { react: (emoji: string) => this.deps.react!(channelId, input.replyToId, emoji) } : {}),
         widen,
         ...(this.deps.askContinue ? { askContinue: (turns: number) => this.deps.askContinue!({ channelId, replyToId: input.replyToId, speakerId: speaker, turns }) } : {}),
@@ -603,7 +603,7 @@ export class Conversations {
     } catch (e) {
       const reason = errorMessage(e);
       this.deps.log(`応答の生成に失敗 (${input.replyToId})`, e);
-      text = replyFailure(reason, store.getMeta(SETTINGS_COMMAND_ID));
+      text = replyFailure(reason, store.meta.getMeta(SETTINGS_COMMAND_ID));
       detail = {
         ...detail,
         error: reason.slice(0, 500),
@@ -619,12 +619,12 @@ export class Conversations {
     const attached = images.forReply();
     if (attached.length > 0) detail = { ...detail, images: attached.map((a) => a.name) };
     await post(text, attached);
-    store.audit({ kind: "user", userId: speaker, via: "conversation" }, "conversation.reply", detail);
+    store.log.audit({ kind: "user", userId: speaker, via: "conversation" }, "conversation.reply", detail);
   }
 
   sweep(): void {
     const now = this.deps.now();
-    this.deps.store.deleteExpiredConversations(now);
+    this.deps.store.conversations.deleteExpiredConversations(now);
     for (const [key, until] of this.#notified) if (until <= now) this.#notified.delete(key);
   }
 }

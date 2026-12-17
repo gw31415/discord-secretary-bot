@@ -78,7 +78,7 @@ export function permissionQuoted(names: string[]): string {
   return names.map((n) => `「${permissionLabel(n)}」`).join("");
 }
 
-/** What each `store.audit` action records. */
+/** What each `AuditLog.audit` action records. */
 const AUDIT_ACTION_LABEL: Record<string, string> = {
   "plan.propose": "変更案の提案",
   "plan.replace": "変更案の置き換え",

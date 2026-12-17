@@ -6,6 +6,8 @@ import { type ModuleInfo, ModuleRejected } from "wasmsandbox";
 import { prepareModule } from "./module.ts";
 import { warmUp } from "./run.ts";
 
+type RegistryStores = Pick<Store, "wasm" | "rules" | "log">;
+
 // Uploaded Wasm modules: checks and keeps them, finds the one a rule names, and
 // compiles each once. A module carries no permissions of its own; a rule that
 // runs it acts with its owner's. So a rule may run a module someone else in the
@@ -41,7 +43,7 @@ export function sizeLabel(bytes: number): string {
 }
 
 export class WasmRegistry {
-  readonly #store: Store;
+  readonly #store: RegistryStores;
   // Kept for every build in use; a handful at most per person.
   readonly #compiled = new Map<string, Promise<WebAssembly.Module>>();
   readonly #compiler: CompilerClient | undefined;
@@ -49,7 +51,7 @@ export class WasmRegistry {
   readonly #compiling = new Set<string>();
   readonly #compiles = new Map<string, number[]>();
 
-  constructor(store: Store, compiler?: CompilerClient) {
+  constructor(store: RegistryStores, compiler?: CompilerClient) {
     this.#store = store;
     this.#compiler = compiler;
   }
@@ -102,7 +104,7 @@ export class WasmRegistry {
 
   /** The sources a build was compiled from, when the bot built it. */
   source(sha256: string): WasmSource | undefined {
-    return this.#store.wasmSource(sha256);
+    return this.#store.wasm.wasmSource(sha256);
   }
 
   #pruneFresh(): void {
@@ -118,31 +120,31 @@ export class WasmRegistry {
     name = name.trim().replace(/\.wasm$/i, "");
     if (!NAME.test(name)) throw new ModuleRejected("名前は文字・数字・-・_・. の40文字までにしてください");
     const { bytes: kept, info, module: prepared } = await prepareModule(bytes);
-    const mine = this.#store.listWasmModules(ownerId);
+    const mine = this.#store.wasm.listWasmModules(ownerId);
     const others = mine.filter((m) => m.sha256 !== info.sha256);
-    const stale = others.filter((m) => m.name === name && this.#store.rulesUsingWasm(m.sha256).length === 0);
+    const stale = others.filter((m) => m.name === name && this.#store.rules.rulesUsingWasm(m.sha256).length === 0);
     const remaining = others.filter((m) => !stale.includes(m));
     if (remaining.length + 1 > MAX_MODULES_PER_USER) throw new ModuleRejected(`モジュールは一人${MAX_MODULES_PER_USER}個までです。使っていないものを消してください`);
     if (remaining.reduce((n, m) => n + m.size, 0) + kept.length > MAX_BYTES_PER_USER) throw new ModuleRejected(`モジュールは一人合計${MAX_BYTES_PER_USER / 1024 / 1024}MBまでです。使っていないものを消してください`);
-    for (const m of stale) this.#store.deleteWasmModule(ownerId, m.sha256);
-    const module = this.#store.saveWasmModule(ownerId, name, kept, info, source);
+    for (const m of stale) this.#store.wasm.deleteWasmModule(ownerId, m.sha256);
+    const module = this.#store.wasm.saveWasmModule(ownerId, name, kept, info, source);
     if (!this.#compiled.has(info.sha256)) this.#remember(info.sha256, Promise.resolve(prepared));
-    this.#store.audit({ kind: "user", userId: ownerId, via: "panel" }, "wasm.upload", { name, sha256: info.sha256, size: kept.length, ...(source ? { language: source.language } : {}) });
+    this.#store.log.audit({ kind: "user", userId: ownerId, via: "panel" }, "wasm.upload", { name, sha256: info.sha256, size: kept.length, ...(source ? { language: source.language } : {}) });
     return { module, replaced: stale.length };
   }
 
   /** The person's modules: the newest build per name first, then older builds rules still run. */
   list(ownerId: string): WasmModule[] {
-    return this.#store.listWasmModules(ownerId);
+    return this.#store.wasm.listWasmModules(ownerId);
   }
 
   /** Whether `name` is the newest build of that name. */
   isLatest(module: WasmModule): boolean {
-    return this.#store.listWasmModules(module.ownerId).find((m) => m.name === module.name)?.sha256 === module.sha256;
+    return this.#store.wasm.listWasmModules(module.ownerId).find((m) => m.name === module.name)?.sha256 === module.sha256;
   }
 
   rulesUsing(sha256: string) {
-    return this.#store.rulesUsingWasm(sha256);
+    return this.#store.rules.rulesUsingWasm(sha256);
   }
 
   /**
@@ -150,7 +152,7 @@ export class WasmRegistry {
    * sha256 (12+ hex characters) one the owner or someone still in the server uploaded.
    */
   resolve(ownerId: string, guild: GuildState | null | undefined, ref: string): WasmModule {
-    const mine = this.#store.listWasmModules(ownerId);
+    const mine = this.#store.wasm.listWasmModules(ownerId);
     const byName = mine.find((m) => m.name === ref);
     if (byName) return byName;
     const hex = ref.toLowerCase().replace(/^sha256:/, "");
@@ -158,8 +160,8 @@ export class WasmRegistry {
       const own = mine.filter((m) => m.sha256.startsWith(hex));
       if (own.length === 1) return own[0]!;
       const found = new Map<string, WasmModule>();
-      for (const sha of this.#store.wasmShasWithPrefix(hex)) {
-        const uploader = this.#store.wasmUploaders(sha).find((m) => m.ownerId === ownerId || guild?.members.has(m.ownerId));
+      for (const sha of this.#store.wasm.wasmShasWithPrefix(hex)) {
+        const uploader = this.#store.wasm.wasmUploaders(sha).find((m) => m.ownerId === ownerId || guild?.members.has(m.ownerId));
         if (uploader) found.set(sha, uploader);
       }
       if (found.size === 1) return [...found.values()][0]!;
@@ -176,7 +178,7 @@ export class WasmRegistry {
       this.#compiled.set(sha256, module);
       return module;
     }
-    const bytes = this.#store.wasmBytes(sha256);
+    const bytes = this.#store.wasm.wasmBytes(sha256);
     if (!bytes) return Promise.reject(new Error(`Wasmモジュール ${sha256.slice(0, 12)} が消されています`));
     return this.#remember(sha256, prepareModule(bytes).then((p) => p.module));
   }
@@ -186,13 +188,13 @@ export class WasmRegistry {
       if (this.#compiled.get(sha256) === module) this.#compiled.delete(sha256);
     });
     this.#compiled.set(sha256, module);
-    while (this.#compiled.size > Math.max(COMPILED_CACHE, this.#store.wasmInUse().length)) this.#compiled.delete(this.#compiled.keys().next().value!);
+    while (this.#compiled.size > Math.max(COMPILED_CACHE, this.#store.rules.wasmInUse().length)) this.#compiled.delete(this.#compiled.keys().next().value!);
     return module;
   }
 
   /** Compiles the modules enabled rules run, ahead of their first event. */
   async precompileUsed(): Promise<number> {
-    const shas = this.#store.wasmInUse();
+    const shas = this.#store.rules.wasmInUse();
     await Promise.all(shas.map((sha) => this.compiled(sha)));
     return shas.length;
   }
@@ -200,18 +202,18 @@ export class WasmRegistry {
   rename(ownerId: string, sha256: string, name: string): void {
     name = name.trim().replace(/\.wasm$/i, "");
     if (!NAME.test(name)) throw new ModuleRejected("名前は文字・数字・-・_・. の40文字までにしてください");
-    this.#store.renameWasmModule(ownerId, sha256, name);
+    this.#store.wasm.renameWasmModule(ownerId, sha256, name);
   }
 
   /** Refused while a rule runs it. */
   remove(ownerId: string, sha256: string): WasmModule {
-    const module = this.#store.getWasmModule(ownerId, sha256);
+    const module = this.#store.wasm.getWasmModule(ownerId, sha256);
     if (!module) throw new ModuleRejected("そのモジュールはありません");
     // Another upload of the same bytes keeps them for the rules.
-    const users = this.#store.wasmUploaders(sha256).length > 1 ? [] : this.#store.rulesUsingWasm(sha256);
+    const users = this.#store.wasm.wasmUploaders(sha256).length > 1 ? [] : this.#store.rules.rulesUsingWasm(sha256);
     if (users.length) throw new ModuleRejected(`ルール「${users.map((r) => r.name).join("」「")}」が使っているので消せません。先にルールを消すか、別のモジュールに差し替えてください`);
-    this.#store.deleteWasmModule(ownerId, sha256);
-    this.#store.audit({ kind: "user", userId: ownerId, via: "panel" }, "wasm.delete", { name: module.name, sha256 });
+    this.#store.wasm.deleteWasmModule(ownerId, sha256);
+    this.#store.log.audit({ kind: "user", userId: ownerId, via: "panel" }, "wasm.delete", { name: module.name, sha256 });
     return module;
   }
 }

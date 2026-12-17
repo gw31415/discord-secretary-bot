@@ -24,9 +24,9 @@ const mention = { id: SELF, username: "bot", discriminator: "0", global_name: nu
 function setup(opts: { judge?: { addressed: boolean; confidence: number }; respond?: ConversationDeps["respond"] } = {}) {
   const store = new Store(":memory:", randomBytes(32));
   for (const user of ["1", "2"]) {
-    store.setApiKey(user, "anthropic", `sk-ant-key-for-${user}`);
-    store.setModel(user, "response", { provider: "anthropic", model: "claude-sonnet-4-5" });
-    store.setModel(user, "judge", { provider: "anthropic", model: "claude-haiku-4-5" });
+    store.settings.setApiKey(user, "anthropic", `sk-ant-key-for-${user}`);
+    store.settings.setModel(user, "response", { provider: "anthropic", model: "claude-sonnet-4-5" });
+    store.settings.setModel(user, "judge", { provider: "anthropic", model: "claude-haiku-4-5" });
   }
   let now = 1_000_000;
   const replies: string[] = [];
@@ -70,7 +70,7 @@ test("a mention wakes the bot and replies with the speaker's key", async () => {
   await t.conv.handle(message("1", "1", "<@999> hi", { mentions: [mention] }));
   assert.deepEqual(t.replies, ["answer"]);
   assert.equal(t.responded[0]!.apiKey, "sk-ant-key-for-1");
-  assert.equal(t.store.getConversation("10")!.startedBy, "1");
+  assert.equal(t.store.conversations.getConversation("10")!.startedBy, "1");
 });
 
 test("while awake, other members are judged and answered with their own key", async () => {
@@ -129,7 +129,7 @@ test("replies to the bot with the mention off are judged, even while asleep", as
   await t.conv.handle(message("1", "2", "lol nice", { referenced_message: botMessage }));
   assert.deepEqual(t.judged, ["sk-ant-key-for-2"]);
   assert.equal(t.replies.length, 0);
-  assert.equal(t.store.getConversation("10"), undefined);
+  assert.equal(t.store.conversations.getConversation("10"), undefined);
 });
 
 test("a quiet reply judged as addressed is answered and wakes the bot", async () => {
@@ -138,7 +138,7 @@ test("a quiet reply judged as addressed is answered and wakes the bot", async ()
   await t.conv.handle(message("1", "2", "what about roles?", { referenced_message: botMessage }));
   assert.equal(t.judged.length, 1);
   assert.deepEqual(t.replies, ["answer"]);
-  assert.equal(t.store.getConversation("10")!.startedBy, "2");
+  assert.equal(t.store.conversations.getConversation("10")!.startedBy, "2");
 });
 
 test("unregistered speakers get nothing for a quiet reply", async () => {
@@ -254,17 +254,17 @@ test("waking and answering report that a conversation is awake", async () => {
 
 test("the store reports how long any channel stays awake", () => {
   const store = new Store(":memory:", randomBytes(32));
-  assert.equal(store.awakeUntil(100), undefined);
-  store.saveConversation({ channelId: "10", startedBy: "1", awakeUntil: 200 });
-  store.saveConversation({ channelId: "11", startedBy: "1", awakeUntil: 300 });
-  assert.equal(store.awakeUntil(100), 300);
-  assert.equal(store.awakeUntil(300), undefined);
+  assert.equal(store.conversations.awakeUntil(100), undefined);
+  store.conversations.saveConversation({ channelId: "10", startedBy: "1", awakeUntil: 200 });
+  store.conversations.saveConversation({ channelId: "11", startedBy: "1", awakeUntil: 300 });
+  assert.equal(store.conversations.awakeUntil(100), 300);
+  assert.equal(store.conversations.awakeUntil(300), undefined);
 });
 
 test("with a reaction model, a message that only needs a reaction gets one instead of words", async () => {
   const t = setup();
-  t.store.setApiKey("1", "typesafe", "ts-key-for-1");
-  t.store.setModel("1", "reaction", { provider: "typesafe", model: "jev-latest" });
+  t.store.settings.setApiKey("1", "typesafe", "ts-key-for-1");
+  t.store.settings.setModel("1", "reaction", { provider: "typesafe", model: "jev-latest" });
   const reacted: string[] = [];
   const deps = t.conv.deps as ConversationDeps;
   deps.react = async (_c, messageId, emoji) => void reacted.push(`${messageId}:${emoji}`);
@@ -368,8 +368,8 @@ test("widening asks the speaker with a button unless they always allow it, and i
   };
   await t.conv.handle(message("1", "1", "<@999> hi", { mentions: [mention] }));
   assert.deepEqual(asked, [{ channelId: "10", replyToId: "1", speakerId: "1", reason: "staff の履歴を読むため" }]);
-  t.store.setReadScope("1", "always");
-  assert.equal(t.store.getSettings("1").readScope, "always");
+  t.store.settings.setReadScope("1", "always");
+  assert.equal(t.store.settings.getSettings("1").readScope, "always");
   await t.conv.handle(message("2", "1", "<@999> again", { mentions: [mention] }));
   assert.equal(asked.length, 1);
   assert.deepEqual(answers, [false, true]);

@@ -106,7 +106,7 @@ test("an event in a private thread runs only the rules of its members or of thos
   await w.engine.idle();
   // "3" sees the parent channel but is not in the thread; the server owner manages threads.
   assert.deepEqual(w.runs.map((r) => r.rule.id).sort(), [member.id, owner.id].sort());
-  assert.equal(w.store.recentRuleRuns(outsider.id, 1).length, 0);
+  assert.equal(w.store.runs.recentRuleRuns(outsider.id, 1).length, 0);
   // A public thread follows its parent.
   w.engine.dispatch("MESSAGE_CREATE", GUILD, message("13", "5", "701"));
   await w.engine.idle();
@@ -121,7 +121,7 @@ test("a matching event runs the rule as its owner; the bot's own events and hidd
   assert.equal(w.runs.length, 1);
   assert.equal(w.runs[0].actorId, "1");
   assert.equal(w.runs[0].rule.id, rule.id);
-  assert.equal(w.store.recentRuleRuns(rule.id, 1)[0]!.outcome, "executed");
+  assert.equal(w.store.runs.recentRuleRuns(rule.id, 1)[0]!.outcome, "executed");
 
   // The bot's own message is ignored.
   w.engine.dispatch("MESSAGE_CREATE", GUILD, message("10", SELF, "701"));
@@ -135,7 +135,7 @@ test("a matching event runs the rule as its owner; the bot's own events and hidd
   w.engine.dispatch("MESSAGE_CREATE", GUILD, message("11", "2", "702"));
   await w.engine.idle();
   assert.deepEqual(w.runs.map((r) => r.actorId), ["1", "1"]);
-  assert.equal(w.store.recentRuleRuns(memberRule.id, 5).length, 0);
+  assert.equal(w.store.runs.recentRuleRuns(memberRule.id, 5).length, 0);
 });
 
 test("a change the bot just made does not set off rules unless they opt in", async () => {
@@ -182,7 +182,7 @@ test("runs are rate limited, and failures in a row switch the rule off and tell 
   for (let i = 0; i < 4; i++) w.engine.dispatch("MESSAGE_CREATE", GUILD, message("10", "3", String(800 + i)));
   await w.engine.idle();
   assert.equal(w.runs.length, 2);
-  assert.equal(w.store.recentRuleRuns(rule.id, 10).filter((r) => r.outcome === "rate_limited").length, 1);
+  assert.equal(w.store.runs.recentRuleRuns(rule.id, 10).filter((r) => r.outcome === "rate_limited").length, 1);
   // The events past the limit are not dropped: they run once, together, when the limit allows.
   w.engine.flushDebounced();
   await w.engine.idle();
@@ -197,7 +197,7 @@ test("runs are rate limited, and failures in a row switch the rule off and tell 
   w.now.t += 61_000;
   w.engine.dispatch("MESSAGE_CREATE", GUILD, message("10", "3", "902"));
   await w.engine.idle();
-  const stopped = w.store.getRule(rule.id)!;
+  const stopped = w.store.rules.getRule(rule.id)!;
   assert.equal(stopped.enabled, false);
   assert.match(stopped.disabledReason!, /3回続けて失敗/);
   assert.match(w.notices[0]!, /boom/);
@@ -218,8 +218,8 @@ test("the emergency stop halts every rule, and a departing owner's rules switch 
   assert.equal(w.runs.length, 1);
 
   w.engine.ownerLeft(GUILD, "1");
-  assert.equal(w.store.getRule(rule.id)!.enabled, false);
-  assert.match(w.store.getRule(rule.id)!.disabledReason!, /作成者がサーバーを抜けた/);
+  assert.equal(w.store.rules.getRule(rule.id)!.enabled, false);
+  assert.match(w.store.rules.getRule(rule.id)!.disabledReason!, /作成者がサーバーを抜けた/);
 });
 
 test("who may see, switch off and delete rules follows Discord permissions", () => {
@@ -237,13 +237,13 @@ test("who may see, switch off and delete rules follows Discord permissions", () 
   assert.throws(() => w.admin.setEnabled(GUILD, "2", own.id, false), AdminDenied);
   guild.roles.set(MOD_ROLE, { id: MOD_ROLE, permissions: P.ViewAuditLog | P.ManageGuild | P.ViewChannel | P.SendMessages, position: 1 });
   assert.equal(w.admin.setEnabled(GUILD, "2", own.id, false).enabled, false);
-  assert.match(w.store.getRule(own.id)!.disabledReason!, /<@2> が止めました/);
+  assert.match(w.store.rules.getRule(own.id)!.disabledReason!, /<@2> が止めました/);
   // Only the owner turns it back on or deletes it.
   assert.throws(() => w.admin.setEnabled(GUILD, "2", own.id, true), AdminDenied);
   assert.throws(() => w.admin.remove(GUILD, "2", own.id), AdminDenied);
   assert.equal(w.admin.setEnabled(GUILD, "3", own.id, true).enabled, true);
   w.admin.remove(GUILD, "3", own.id);
-  assert.equal(w.store.getRule(own.id), undefined);
+  assert.equal(w.store.rules.getRule(own.id), undefined);
 
   // Owning a rule needs its permissions: a regular member cannot own one that kicks.
   assert.throws(() => w.admin.save(GUILD, "3", { ...w.definition, allow: [{ op: "DELETE /guilds/{guild}/members/{user}" }] }), /メンバーをキック/);
@@ -251,7 +251,7 @@ test("who may see, switch off and delete rules follows Discord permissions", () 
   const v2 = w.admin.save(GUILD, "1", { ...w.definition, name: "挨拶2" }, ownerRule.id);
   assert.equal(v2.version, 2);
   assert.equal(v2.name, "挨拶2");
-  assert.ok(w.store.auditEntries({ guildId: GUILD, limit: 20 }).some((e) => e.action === "rule.approve" && e.detail.version === 2));
+  assert.ok(w.store.log.auditEntries({ guildId: GUILD, limit: 20 }).some((e) => e.action === "rule.approve" && e.detail.version === 2));
 });
 
 test("rule custom ids round-trip and refuse unknown actions", () => {
@@ -290,7 +290,7 @@ test("one rule can fire on several triggers, and its code sees which one", async
   await w.engine.idle();
   assert.equal(w.runs.length, 2);
   assert.deepEqual(w.seen.map((b) => b.eventName), ["MESSAGE_CREATE", "MESSAGE_UPDATE"]);
-  assert.equal(w.store.recentRuleRuns(rule.id, 5).length, 2);
+  assert.equal(w.store.runs.recentRuleRuns(rule.id, 5).length, 2);
   // Unknown or too many triggers are refused.
   assert.throws(() => w.admin.save(GUILD, "1", { ...w.definition, trigger: { event: "MESSAGE_CREATE", events: ["NOPE"] } }), /NOPE/);
   assert.throws(() => w.admin.save(GUILD, "1", { ...w.definition, trigger: { event: "MESSAGE_CREATE", events: ["MESSAGE_UPDATE", "MESSAGE_DELETE", "CHANNEL_CREATE", "CHANNEL_UPDATE", "CHANNEL_DELETE"] } }), /5種類まで/);
@@ -362,7 +362,7 @@ test("SCHEDULE rules run from one timer, kept in step with the rules, with the s
   const { syntheticEvent } = await import("../src/rules/triggers.ts");
   assert.equal(syntheticEvent("SCHEDULE", GUILD, rule.trigger, w.now.t)!.timezone, "Asia/Tokyo");
   // A rule switched off no longer fires at its time (04:30 UTC); the other keeps its own.
-  w.store.setRuleEnabled(other.id, false, "test");
+  w.store.rules.setRuleEnabled(other.id, false, "test");
   w.engine.syncSchedules(GUILD);
   clock.advanceTo(Date.parse("2026-10-23T05:00:00Z"));
   await w.engine.idle();
@@ -371,7 +371,7 @@ test("SCHEDULE rules run from one timer, kept in step with the rules, with the s
   await w.engine.idle();
   assert.deepEqual(w.runs.map((r) => r.rule.id), [rule.id, rule.id]);
   // A rule switched off before its timer hears of it does nothing when its time comes.
-  w.store.setRuleEnabled(rule.id, false, "test");
+  w.store.rules.setRuleEnabled(rule.id, false, "test");
   clock.advanceTo(Date.parse("2026-10-24T19:00:00Z"));
   await w.engine.idle();
   assert.equal(w.runs.length, 2);
@@ -452,13 +452,13 @@ test("adding, changing, stopping and deleting SCHEDULE rules re-arms the one tim
   const early = w.admin.save(GUILD, "1", { ...w.definition, name: "早い", trigger: { event: "SCHEDULE", schedule: "58 3 * * *" } });
   w.engine.syncSchedules(GUILD);
   assert.deepEqual(wakes(), ["18:58"]);
-  w.store.updateRuleDefinition(early.id, { ...early, trigger: { event: "SCHEDULE", schedule: "57 3 * * *" } }, early.version + 1);
+  w.store.rules.updateRuleDefinition(early.id, { ...early, trigger: { event: "SCHEDULE", schedule: "57 3 * * *" } }, early.version + 1);
   w.engine.syncSchedules(GUILD);
   assert.deepEqual(wakes(), ["18:57"]);
-  w.store.setRuleEnabled(early.id, false, "test");
+  w.store.rules.setRuleEnabled(early.id, false, "test");
   w.engine.syncSchedules(GUILD);
   assert.deepEqual(wakes(), ["19:00"]);
-  w.store.deleteRule(four.id);
+  w.store.rules.deleteRule(four.id);
   w.engine.syncSchedules(GUILD);
   assert.deepEqual(wakes(), []);
   clock.advanceTo(Date.parse("2026-10-22T20:00:00Z"));
@@ -579,7 +579,7 @@ test("a rule carries its state to the next run, but only from runs that went thr
   w.engine.dispatch("MESSAGE_CREATE", GUILD, message("10", "3", "710"));
   await w.engine.idle();
   assert.equal(w.seen[0].state, null);
-  assert.deepEqual(w.store.getRuleState(rule.id), { count: 1 });
+  assert.deepEqual(w.store.rules.getRuleState(rule.id), { count: 1 });
   // A rejected run keeps the state it started from.
   next = { ok: true, value: { steps: [{ op: "DELETE /channels/{channel}", path: { channel: "10" } }] }, state: { value: { count: 2 } }, logs: [] };
   w.setResult(async () => {
@@ -589,15 +589,15 @@ test("a rule carries its state to the next run, but only from runs that went thr
   w.engine.dispatch("MESSAGE_CREATE", GUILD, message("10", "3", "711"));
   await w.engine.idle();
   assert.deepEqual(w.seen[1].state, { count: 1 });
-  assert.deepEqual(w.store.getRuleState(rule.id), { count: 1 });
+  assert.deepEqual(w.store.rules.getRuleState(rule.id), { count: 1 });
   // Too large is an error, and nothing is kept.
   next = { ok: true, value: null, state: { value: "x".repeat(20_000) }, logs: [] };
   w.engine.dispatch("MESSAGE_CREATE", GUILD, message("10", "3", "712"));
   await w.engine.idle();
-  assert.match(w.store.recentRuleRuns(rule.id, 1)[0]!.error ?? "", /setState/);
-  assert.deepEqual(w.store.getRuleState(rule.id), { count: 1 });
-  w.store.setRuleState(rule.id, null);
-  assert.equal(w.store.getRuleState(rule.id), null);
+  assert.match(w.store.runs.recentRuleRuns(rule.id, 1)[0]!.error ?? "", /setState/);
+  assert.deepEqual(w.store.rules.getRuleState(rule.id), { count: 1 });
+  w.store.rules.setRuleState(rule.id, null);
+  assert.equal(w.store.rules.getRuleState(rule.id), null);
 });
 
 test("runs go side by side unless they must wait: serial_by, debounce or state", async () => {
@@ -636,7 +636,7 @@ test("runs go side by side unless they must wait: serial_by, debounce or state",
   assert.equal(started.length, 3);
   while (gates.length) gates.shift()!();
   await w.engine.idle();
-  assert.equal(w.store.recentRuleRuns(rule.id, 5).length, 3);
+  assert.equal(w.store.runs.recentRuleRuns(rule.id, 5).length, 3);
 });
 
 test("a run checks again that its owner holds what the rule allows, before the code runs", async () => {
@@ -648,11 +648,11 @@ test("a run checks again that its owner holds what the rule allows, before the c
   await w.engine.idle();
   assert.equal(w.seen.length, 0);
   assert.equal(w.runs.length, 0);
-  const run = w.store.recentRuleRuns(rule.id, 1)[0]!;
+  const run = w.store.runs.recentRuleRuns(rule.id, 1)[0]!;
   assert.equal(run.outcome, "rejected");
   assert.match(run.error!, /ルールの作成者が持っていません: メッセージの管理/);
   // It counts toward switching the rule off: the problem is the rule's own.
-  assert.equal(w.store.getRule(rule.id)!.consecutiveFailures, 1);
+  assert.equal(w.store.rules.getRule(rule.id)!.consecutiveFailures, 1);
 });
 
 test("a run that starts late drops the events its owner can no longer see", async () => {
@@ -686,7 +686,7 @@ test("later() runs the rule again as TIMER at its time, kept only from runs that
   w.setCode(() => (w.seen.at(-1).eventName === "TIMER" ? { ok: true, value: null, logs: [] } : (w.seen.at(-1).later(600), { ok: true, value: null, logs: [] })));
   w.engine.dispatch("MESSAGE_CREATE", GUILD, message("10", "3", "720"));
   await w.engine.idle();
-  assert.equal(w.store.countRuleTimers(rule.id), 1);
+  assert.equal(w.store.timers.countRuleTimers(rule.id), 1);
   // Not yet.
   w.engine.runTimers([GUILD], start + 300_000);
   await w.engine.idle();
@@ -698,12 +698,12 @@ test("later() runs the rule again as TIMER at its time, kept only from runs that
   assert.equal(w.seen[1].event.due_at, new Date(start + 600_000).toISOString());
   assert.equal(w.seen[1].event.chain, 1);
   assert.equal(w.seen[1].actor.userId, "1");
-  assert.equal(w.store.countRuleTimers(rule.id), 0);
+  assert.equal(w.store.timers.countRuleTimers(rule.id), 0);
   // A failed run keeps no request.
   w.setCode(() => (w.seen.at(-1).later(600), { ok: false, error: "boom", logs: [] }));
   w.engine.dispatch("MESSAGE_CREATE", GUILD, message("10", "3", "721"));
   await w.engine.idle();
-  assert.equal(w.store.countRuleTimers(rule.id), 0);
+  assert.equal(w.store.timers.countRuleTimers(rule.id), 0);
   // TIMER is not a trigger to name.
   const { triggerProblems } = await import("../src/rules/triggers.ts");
   assert.match(triggerProblems({ event: "TIMER" }).join(), /later/);
@@ -713,7 +713,7 @@ test("later() has limits, so a rule cannot keep itself going forever", async () 
   const w = world({ t: Date.parse("2026-10-27T10:00:05Z") });
   const rule = w.admin.save(GUILD, "1", w.definition);
   // Failures in a row would switch the rule off; each check starts it again.
-  const errors = () => (w.store.setRuleEnabled(rule.id, true, null), w.store.recentRuleRuns(rule.id, 1)[0]!.error ?? "");
+  const errors = () => (w.store.rules.setRuleEnabled(rule.id, true, null), w.store.runs.recentRuleRuns(rule.id, 1)[0]!.error ?? "");
   for (const seconds of [30, 8 * 24 * 60 * 60, Number.NaN]) {
     w.setCode(() => (w.seen.at(-1).later(seconds), { ok: true, value: null, logs: [] }));
     w.engine.dispatch("MESSAGE_CREATE", GUILD, message("10", "3", `73${seconds}`));
@@ -727,7 +727,7 @@ test("later() has limits, so a rule cannot keep itself going forever", async () 
   w.engine.dispatch("MESSAGE_CREATE", GUILD, message("10", "3", "740"));
   await w.engine.idle();
   assert.match(errors(), /10回/);
-  assert.equal(w.store.countRuleTimers(rule.id), 0);
+  assert.equal(w.store.timers.countRuleTimers(rule.id), 0);
 
   // Each TIMER run asks again: the chain stops at its tenth run.
   w.setCode(() => (w.seen.at(-1).later(60), { ok: true, value: null, logs: [] }));
@@ -745,10 +745,10 @@ test("later() has limits, so a rule cannot keep itself going forever", async () 
   assert.equal(timers.length, 10);
   assert.equal(timers.at(-1).event.chain, 10);
   assert.match(errors(), /続けて予約できるのは10回/);
-  assert.equal(w.store.countRuleTimers(rule.id), 0);
+  assert.equal(w.store.timers.countRuleTimers(rule.id), 0);
 
   // At most 100 waiting per rule.
-  w.store.addRuleTimers(rule.id, GUILD, null, Array.from({ length: 95 }, () => ({ dueAt: t + 3_600_000, chain: 1 })));
+  w.store.timers.addRuleTimers(rule.id, GUILD, null, Array.from({ length: 95 }, () => ({ dueAt: t + 3_600_000, chain: 1 })));
   w.setCode(() => {
     for (let i = 0; i < 6; i++) w.seen.at(-1).later(600);
     return { ok: true, value: null, logs: [] };
@@ -756,27 +756,27 @@ test("later() has limits, so a rule cannot keep itself going forever", async () 
   w.engine.dispatch("MESSAGE_CREATE", GUILD, message("10", "3", "742"));
   await w.engine.idle();
   assert.match(errors(), /100件/);
-  assert.equal(w.store.countRuleTimers(rule.id), 95);
+  assert.equal(w.store.timers.countRuleTimers(rule.id), 95);
   // Deleting the rule drops what it waits for.
   w.admin.remove(GUILD, "1", rule.id);
-  assert.equal(w.store.countRuleTimers(rule.id), 0);
+  assert.equal(w.store.timers.countRuleTimers(rule.id), 0);
 });
 
 test("a TIMER run acts as whoever the run that asked acted as, and a stopped rule's requests are dropped", async () => {
   const w = world({ t: Date.parse("2026-10-27T10:00:05Z") });
   const rule = w.admin.save(GUILD, "1", { ...w.definition, trigger: { event: "MESSAGE_REACTION_ADD" } });
-  w.store.addRuleTimers(rule.id, GUILD, "3", [{ dueAt: w.now.t, chain: 1 }]);
+  w.store.timers.addRuleTimers(rule.id, GUILD, "3", [{ dueAt: w.now.t, chain: 1 }]);
   w.engine.runTimers([GUILD], w.now.t + 60_000);
   await w.engine.idle();
   assert.equal(w.seen[0].eventName, "TIMER");
   assert.equal(w.seen[0].actor.userId, "3");
   assert.equal(w.runs[0].actorId, "3");
-  w.store.addRuleTimers(rule.id, GUILD, null, [{ dueAt: w.now.t, chain: 1 }]);
-  w.store.setRuleEnabled(rule.id, false, "test");
+  w.store.timers.addRuleTimers(rule.id, GUILD, null, [{ dueAt: w.now.t, chain: 1 }]);
+  w.store.rules.setRuleEnabled(rule.id, false, "test");
   w.engine.runTimers([GUILD], w.now.t + 120_000);
   await w.engine.idle();
   assert.equal(w.seen.length, 1);
-  assert.equal(w.store.countRuleTimers(rule.id), 0);
+  assert.equal(w.store.timers.countRuleTimers(rule.id), 0);
 });
 
 test("later() needs no polling: one timer sleeps until the earliest request and runs it", async () => {
@@ -811,14 +811,14 @@ test("later() takes a cron expression too, and runs at its next match only, once
   w.setCode(() => (w.seen.at(-1).eventName === "TIMER" ? { ok: true, value: null, logs: [] } : (w.seen.at(-1).later("0 4 * * *"), { ok: true, value: null, logs: [] })));
   w.engine.dispatch("MESSAGE_CREATE", GUILD, message("10", "3", "760"));
   await w.engine.idle();
-  assert.equal(w.store.nextRuleTimerDue([GUILD]), Date.parse("2026-10-22T19:00:00Z"));
+  assert.equal(w.store.timers.nextRuleTimerDue([GUILD]), Date.parse("2026-10-22T19:00:00Z"));
   w.now.t = Date.parse("2026-10-22T19:00:00Z");
   w.engine.runTimers([GUILD]);
   await w.engine.idle();
   assert.equal(w.seen.filter((b) => b.eventName === "TIMER").length, 1);
   // Once: nothing waits for the next day.
-  assert.equal(w.store.countRuleTimers(rule.id), 0);
-  const errors = () => (w.store.setRuleEnabled(rule.id, true, null), w.store.recentRuleRuns(rule.id, 1)[0]!.error ?? "");
+  assert.equal(w.store.timers.countRuleTimers(rule.id), 0);
+  const errors = () => (w.store.rules.setRuleEnabled(rule.id, true, null), w.store.runs.recentRuleRuns(rule.id, 1)[0]!.error ?? "");
   for (const [cron, reason] of [["0 4 30 2 *", /当てはまる日時がありません/], ["* * * * * *", /5つの欄/], ["0 4 1 1 *", /7日より先/]] as const) {
     w.setCode(() => (w.seen.at(-1).later(cron), { ok: true, value: null, logs: [] }));
     w.engine.dispatch("MESSAGE_CREATE", GUILD, message("10", "3", `76${cron.length}${cron.at(-3)}`));
@@ -831,13 +831,13 @@ test("later() takes ISO 8601 durations and date-times, read in the rule's time z
   const w = world({ t: Date.parse("2026-10-27T10:00:00Z") });
   const rule = w.admin.save(GUILD, "1", w.definition);
   const due = async (when: string) => {
-    w.store.setRuleEnabled(rule.id, true, null);
-    const before = w.store.countRuleTimers(rule.id);
+    w.store.rules.setRuleEnabled(rule.id, true, null);
+    const before = w.store.timers.countRuleTimers(rule.id);
     w.setCode(() => (w.seen.at(-1).later(when), { ok: true, value: null, logs: [] }));
     w.engine.dispatch("MESSAGE_CREATE", GUILD, message("10", "3", `77${w.seen.length}`));
     await w.engine.idle();
-    if (w.store.countRuleTimers(rule.id) === before) return w.store.recentRuleRuns(rule.id, 1)[0]!.error;
-    const [timer] = w.store.takeDueRuleTimers(GUILD, Number.MAX_SAFE_INTEGER);
+    if (w.store.timers.countRuleTimers(rule.id) === before) return w.store.runs.recentRuleRuns(rule.id, 1)[0]!.error;
+    const [timer] = w.store.timers.takeDueRuleTimers(GUILD, Number.MAX_SAFE_INTEGER);
     return new Date(timer!.dueAt).toISOString();
   };
   assert.equal(await due("PT10M"), "2026-10-27T10:10:00.000Z");

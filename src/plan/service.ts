@@ -46,7 +46,7 @@ const STATE_REFRESH_MS = 30_000;
 
 export interface PlannerDeps {
   api: API;
-  store: Store;
+  store: Pick<Store, "plans" | "meta" | "log">;
   caches: Pick<GuildCaches, "get">;
   selfId: () => string;
   now: () => number;
@@ -220,13 +220,13 @@ export class Planner {
 
   #render(plan: Plan, state: DialogState): ReturnType<typeof renderDialog> {
     const shown = this.#shown.get(plan.id);
-    const settingsCommandId = this.deps.store.getMeta(SETTINGS_COMMAND_ID);
+    const settingsCommandId = this.deps.store.meta.getMeta(SETTINGS_COMMAND_ID);
     return renderDialog(plan, { ...state, view: state.view ?? shown?.view, actions: state.actions ?? !shown?.closed, ...(settingsCommandId ? { settingsCommandId } : {}) });
   }
 
   /** Why a press on a plan no longer does anything: how long it waited, or where it is now. */
   #closed(planId: string, expired: boolean): string {
-    const status = this.deps.store.getPlan(planId)?.status;
+    const status = this.deps.store.plans.getPlan(planId)?.status;
     if (!status || (status === "pending_approval" && expired)) return EXPIRED;
     return `この変更案はもう${PLAN_STATUS_LABEL[status]}です`;
   }
@@ -298,7 +298,7 @@ export class Planner {
     if (ruleInputs.length > 0 && !this.deps.rules) throw new PlanRejected(["ルールはここでは作れません"]);
     const steps = normalizeSteps(input.drafts, input.guildId, id, ruleInputs.length > 0);
     const ctx = { guild, actorId: input.actorId, selfId: this.deps.selfId() };
-    const replaced = input.replaces ? this.deps.store.getPlan(input.replaces)?.plan : undefined;
+    const replaced = input.replaces ? this.deps.store.plans.getPlan(input.replaces)?.plan : undefined;
     const files = attachmentsFor(steps, [input.images, replaced?.attachments]);
     const problems = [...steps.flatMap((s) => stepProblems(s, ctx, input.shareable)), ...files.problems];
     if (problems.length > 0) throw new PlanRejected(problems);
@@ -336,15 +336,15 @@ export class Planner {
       expiresAt: new Date(createdAt.getTime() + APPROVAL_MS).toISOString(),
     };
     const plan: Plan = { ...draft, hash: planHash(draft) };
-    this.deps.store.insertPlan(plan);
-    this.deps.store.audit(plan.actor, "plan.propose", { risk: plan.risk, steps: steps.map((s) => s.op), ...(rules ? { rules: rules.map((r) => r.trigger.event) } : {}) }, plan.id);
+    this.deps.store.plans.insertPlan(plan);
+    this.deps.store.log.audit(plan.actor, "plan.propose", { risk: plan.risk, steps: steps.map((s) => s.op), ...(rules ? { rules: rules.map((r) => r.trigger.event) } : {}) }, plan.id);
 
-    const oldRow = input.replaces ? this.deps.store.getPlan(input.replaces) : undefined;
+    const oldRow = input.replaces ? this.deps.store.plans.getPlan(input.replaces) : undefined;
     if (oldRow?.channelId && oldRow.messageId) {
       // Takes over the earlier dialog, so the channel keeps one message per request.
-      this.deps.store.setPlanMessage(plan.id, oldRow.channelId, oldRow.messageId);
-      this.deps.store.transitionPlan(oldRow.plan.id, ["pending_approval", "cancelled", "aborted"], "cancelled", { reason: `変更案 \`${plan.id}\` に置き換えました` });
-      this.deps.store.audit(plan.actor, "plan.replace", { by: plan.id }, oldRow.plan.id);
+      this.deps.store.plans.setPlanMessage(plan.id, oldRow.channelId, oldRow.messageId);
+      this.deps.store.plans.transitionPlan(oldRow.plan.id, ["pending_approval", "cancelled", "aborted"], "cancelled", { reason: `変更案 \`${plan.id}\` に置き換えました` });
+      this.deps.store.log.audit(plan.actor, "plan.replace", { by: plan.id }, oldRow.plan.id);
       // The new version's images replace the old ones on the message.
       const uploads = await dialogUploads(plan);
       await this.deps.api.channels.editMessage(oldRow.channelId, oldRow.messageId, {
@@ -361,7 +361,7 @@ export class Planner {
       allowed_mentions: { parse: [] },
       ...(input.replyToId ? { message_reference: { message_id: input.replyToId, fail_if_not_exists: false } } : {}),
     });
-    this.deps.store.setPlanMessage(plan.id, input.channelId, message.id);
+    this.deps.store.plans.setPlanMessage(plan.id, input.channelId, message.id);
     return plan;
   }
 
@@ -407,11 +407,11 @@ export class Planner {
       expiresAt: createdAt,
     };
     const plan: Plan = { ...draft, hash: planHash(draft) };
-    this.deps.store.insertPlan(plan, "approved");
-    this.deps.store.audit(plan.actor, "plan.propose", { risk: plan.risk, steps: steps.map((s) => s.op), event: input.rule.eventId }, plan.id, input.rule.id);
+    this.deps.store.plans.insertPlan(plan, "approved");
+    this.deps.store.log.audit(plan.actor, "plan.propose", { risk: plan.risk, steps: steps.map((s) => s.op), event: input.rule.eventId }, plan.id, input.rule.id);
     // The preconditions were read from REST a moment ago, so they are not read again.
     await this.execute(plan.id, { fresh: true });
-    const row = this.deps.store.getPlan(plan.id)!;
+    const row = this.deps.store.plans.getPlan(plan.id)!;
     return { plan, status: row.status, reason: row.reason };
   }
 
@@ -566,7 +566,7 @@ export class Planner {
     const userId = userIdOf(interaction);
     const ephemeral = (content: string) => replyEphemeral(api, interaction, content);
 
-    const row = store.getPlan(parsed.planId);
+    const row = store.plans.getPlan(parsed.planId);
     if (!row || row.plan.hash.slice(0, 8) !== parsed.hash8) {
       await ephemeral("この変更案は見つかりません");
       return true;
@@ -575,13 +575,13 @@ export class Planner {
 
     // The plan as JSON and its code as files, shown only to whoever asked.
     const files = () => [
-      { name: `plan-${plan.id}.json`, data: Buffer.from(JSON.stringify({ plan, status: row.status, reason: row.reason, steps: store.getSteps(plan.id) }, null, 2)) },
+      { name: `plan-${plan.id}.json`, data: Buffer.from(JSON.stringify({ plan, status: row.status, reason: row.reason, steps: store.plans.getSteps(plan.id) }, null, 2)) },
       ...codeFiles(plan),
     ];
     const redraw = (view: DialogView | undefined) => {
       // Anyone who sees the dialog may switch its section.
       if (view) this.#shown.set(plan.id, { ...this.#shown.get(plan.id), view });
-      const steps = row.status === "pending_approval" ? undefined : store.getSteps(plan.id);
+      const steps = row.status === "pending_approval" ? undefined : store.plans.getSteps(plan.id);
       return api.interactions.updateMessage(interaction.id, interaction.token, this.#render(plan, { status: row.status, steps, reason: row.reason }));
     };
     if (parsed.action === "view") {
@@ -614,7 +614,7 @@ export class Planner {
       api.interactions.followUp(interaction.application_id, interaction.token, { content, flags: MessageFlags.Ephemeral, allowed_mentions: { parse: [] } });
     const closed = () => ephemeral(this.#closed(plan.id, expired()));
     /** While a new plan is made from this one, the dialog says so and its buttons wait; on failure they come back. */
-    const busy = (text: string) => update({ status: row.status, steps: row.status === "pending_approval" ? undefined : store.getSteps(plan.id), reason: row.reason, busy: text });
+    const busy = (text: string) => update({ status: row.status, steps: row.status === "pending_approval" ? undefined : store.plans.getSteps(plan.id), reason: row.reason, busy: text });
     const restored = () => this.#refresh(plan.id).catch((e) => this.deps.log(`変更 ${plan.id} の表示更新に失敗`, e));
 
     switch (parsed.action) {
@@ -632,20 +632,20 @@ export class Planner {
         const rules = plan.rules!.map((r) => (r === target ? { ...r, trigger: { ...r.trigger, command: { ...r.trigger.command!, visibility: value as CommandVisibility } } } : r));
         const { hash: _old, ...rest } = plan;
         const changed: Plan = { ...rest, rules, hash: planHash({ ...rest, rules }) };
-        if (!store.replacePendingPlan(changed)) {
+        if (!store.plans.replacePendingPlan(changed)) {
           await closed();
           return true;
         }
-        store.audit(plan.actor, "plan.visibility", { rule: target.key, visibility: value }, plan.id);
+        store.log.audit(plan.actor, "plan.visibility", { rule: target.key, visibility: value }, plan.id);
         await api.interactions.updateMessage(interaction.id, interaction.token, this.#render(changed, { status: "pending_approval" }));
         return true;
       }
       case "cancel": {
-        if (!store.transitionPlan(plan.id, ["pending_approval"], "cancelled", { reason: "依頼者が取り消しました" })) {
+        if (!store.plans.transitionPlan(plan.id, ["pending_approval"], "cancelled", { reason: "依頼者が取り消しました" })) {
           await closed();
           return true;
         }
-        store.audit(plan.actor, "plan.cancel", {}, plan.id);
+        store.log.audit(plan.actor, "plan.cancel", {}, plan.id);
         await update({ status: "cancelled", reason: "依頼者が取り消しました" });
         return true;
       }
@@ -671,22 +671,22 @@ export class Planner {
             return true;
           }
         }
-        if (!store.transitionPlan(plan.id, ["pending_approval"], "approved", { approvedBy: userId })) {
+        if (!store.plans.transitionPlan(plan.id, ["pending_approval"], "approved", { approvedBy: userId })) {
           await closed();
           return true;
         }
-        store.audit(plan.actor, "plan.approve", {}, plan.id);
+        store.log.audit(plan.actor, "plan.approve", {}, plan.id);
         await update({ status: "executing" });
         void this.execute(plan.id);
         return true;
       }
       case "resume": {
-        if (!store.transitionPlan(plan.id, ["failed"], "approved", { reason: null })) {
+        if (!store.plans.transitionPlan(plan.id, ["failed"], "approved", { reason: null })) {
           await closed();
           return true;
         }
-        store.audit(plan.actor, "plan.resume", {}, plan.id);
-        await update({ status: "executing", steps: store.getSteps(plan.id) });
+        store.log.audit(plan.actor, "plan.resume", {}, plan.id);
+        await update({ status: "executing", steps: store.plans.getSteps(plan.id) });
         void this.execute(plan.id);
         return true;
       }
@@ -705,9 +705,9 @@ export class Planner {
         try {
           const shareable = this.#shareable(plan, row.channelId);
           const restore = await this.propose({ guildId: plan.guildId, channelId: row.channelId, replyToId: row.messageId, actorId: plan.actor.userId, drafts, shareable });
-          store.audit(plan.actor, "plan.restore", { restorePlan: restore.id, skipped }, plan.id);
+          store.log.audit(plan.actor, "plan.restore", { restorePlan: restore.id, skipped }, plan.id);
           const note = `復元の変更案 \`${restore.id}\` を出しました${skippedNames.length > 0 ? `。戻せないもの: ${skippedNames.join("、")}` : ""}`;
-          store.transitionPlan(plan.id, ["failed"], "failed", { reason: `${row.reason ?? ""}\n${note}` });
+          store.plans.transitionPlan(plan.id, ["failed"], "failed", { reason: `${row.reason ?? ""}\n${note}` });
           this.#shown.set(plan.id, { ...this.#shown.get(plan.id), closed: true });
           await this.#refresh(plan.id);
         } catch (e) {
@@ -731,11 +731,11 @@ export class Planner {
           return true;
         }
         await busy("修正中…");
-        store.audit(plan.actor, "plan.revise", { instruction: instruction.slice(0, 500) }, plan.id);
+        store.log.audit(plan.actor, "plan.revise", { instruction: instruction.slice(0, 500) }, plan.id);
         // The agent answers in the channel; it replaces this dialog when it proposes the new version.
         // Without a new version the plan still waits, so its status and buttons come back.
         const unrevised = async () => {
-          if (store.getPlan(plan.id)?.status === "pending_approval") await restored();
+          if (store.plans.getPlan(plan.id)?.status === "pending_approval") await restored();
         };
         void this.deps.revise({ plan, channelId: row.channelId, messageId: row.messageId, instruction }).then(unrevised, async (e) => {
           this.deps.log(`変更 ${plan.id} の修正に失敗`, e);
@@ -770,11 +770,11 @@ export class Planner {
           await closed();
           return true;
         }
-        store.audit(plan.actor, "plan.keep", {}, plan.id);
+        store.log.audit(plan.actor, "plan.keep", {}, plan.id);
         const reason = `${row.reason ?? ""}\nそのままにしました。`;
-        store.transitionPlan(plan.id, ["failed"], "failed", { reason });
+        store.plans.transitionPlan(plan.id, ["failed"], "failed", { reason });
         this.#shown.set(plan.id, { ...this.#shown.get(plan.id), closed: true });
-        await update({ status: "failed", steps: store.getSteps(plan.id), reason });
+        await update({ status: "failed", steps: store.plans.getSteps(plan.id), reason });
         return true;
       }
     }
@@ -796,7 +796,7 @@ export class Planner {
    */
   restoreDrafts(row: PlanRow): { drafts: StepDraft[]; skipped: string[]; skippedNames: string[] } {
     const { plan } = row;
-    const rows = new Map(this.deps.store.getSteps(plan.id).map((s) => [s.stepId, s]));
+    const rows = new Map(this.deps.store.plans.getSteps(plan.id).map((s) => [s.stepId, s]));
     const drafts: StepDraft[] = [];
     const skipped: string[] = [];
     const names = new Set<string>();
@@ -804,7 +804,7 @@ export class Planner {
       const state = rows.get(step.id);
       if (state?.state !== "done" || !state.request) continue;
       const spec = specOf(step);
-      const snapshot = this.deps.store.getSnapshot(plan.id, step.id)?.data ?? null;
+      const snapshot = this.deps.store.plans.getSnapshot(plan.id, step.id)?.data ?? null;
       const inverse = spec.inverse?.(state.request.pathParams, state.request.body as Body, snapshot, state.response as Record<string, unknown> | null);
       if (inverse) drafts.push(inverse);
       else {
@@ -910,7 +910,7 @@ export class Planner {
       }
     }
     for (const draft of plan.rules ?? []) {
-      if (this.deps.store.getMeta(`plan_rule:${plan.id}:${draft.key}`)) continue;
+      if (this.deps.store.meta.getMeta(`plan_rule:${plan.id}:${draft.key}`)) continue;
       problems.push(...ownerAllowProblems(state, actorId, selfId, draft.allow).map((p) => `ルール「${draft.name}」: ${p}`));
     }
     if (plan.rule) {
@@ -942,7 +942,7 @@ export class Planner {
     if (problems.length > 0) {
       throw new Error(problems.map((p) => renameStep(p, [step], stepNamer(plan))).join(" / "));
     }
-    if (key) this.deps.store.saveSnapshot(plan.id, step.id, key, before);
+    if (key) this.deps.store.plans.saveSnapshot(plan.id, step.id, key, before);
   }
 
   #reason(plan: Plan): string {
@@ -1016,12 +1016,12 @@ export class Planner {
    */
   async execute(planId: string, opts: { fresh?: boolean } = {}): Promise<void> {
     const { store } = this.deps;
-    const row = store.getPlan(planId);
-    if (!row || !store.transitionPlan(planId, ["approved"], "executing")) return;
+    const row = store.plans.getPlan(planId);
+    if (!row || !store.plans.transitionPlan(planId, ["approved"], "executing")) return;
     const { plan } = row;
     const sleep = this.deps.sleep ?? delay;
 
-    const rows = new Map(store.getSteps(plan.id).map((s) => [s.stepId, s]));
+    const rows = new Map(store.plans.getSteps(plan.id).map((s) => [s.stepId, s]));
     const remaining = plan.steps.filter((s) => rows.get(s.id)?.state !== "done");
     const results = new Map<string, unknown>(plan.steps.filter((s) => rows.get(s.id)?.state === "done").map((s) => [s.id, rows.get(s.id)!.response]));
     /** The steps being checked or sent; on an error they are the ones marked failed. */
@@ -1060,7 +1060,7 @@ export class Planner {
           lastDm = this.deps.now();
         }
         for (const { step, resolved } of group) {
-          store.markStepInFlight(plan.id, step.id, { pathParams: resolved.pathParams, body: resolved.body });
+          store.plans.markStepInFlight(plan.id, step.id, { pathParams: resolved.pathParams, body: resolved.body });
           this.deps.beforeWrite?.(plan, resolved);
         }
         let responses: unknown[];
@@ -1078,7 +1078,7 @@ export class Planner {
           if (errors[k]) return;
           const response = responses[k];
           const resultId = (response as { id?: string } | undefined)?.id ?? null;
-          store.finishStep(plan.id, step.id, { state: "done", response: response ?? null, resultId });
+          store.plans.finishStep(plan.id, step.id, { state: "done", response: response ?? null, resultId });
           results.set(step.id, response ?? null);
           this.deps.onWrite?.(plan, resolved, response);
         });
@@ -1092,24 +1092,24 @@ export class Planner {
       }
       current = [];
       if (plan.rules?.length) await this.#registerRules(plan, results);
-      store.transitionPlan(plan.id, ["executing"], "succeeded", { reason: null });
-      store.audit(plan.actor, "plan.succeeded", { steps: plan.steps.length }, plan.id);
+      store.plans.transitionPlan(plan.id, ["executing"], "succeeded", { reason: null });
+      store.log.audit(plan.actor, "plan.succeeded", { steps: plan.steps.length }, plan.id);
     } catch (e) {
       const message = errorMessage(e);
       if (e instanceof Aborted) {
-        store.transitionPlan(plan.id, ["executing"], "aborted", { reason: message });
-        store.audit(plan.actor, "plan.aborted", { reason: message }, plan.id);
+        store.plans.transitionPlan(plan.id, ["executing"], "aborted", { reason: message });
+        store.log.audit(plan.actor, "plan.aborted", { reason: message }, plan.id);
       } else {
         // The step keeps Discord's own words (the JSON and the audit log show them); the dialog says it in Japanese.
-        for (const step of current) store.finishStep(plan.id, step.id, { state: "failed", error: message.slice(0, 500) });
+        for (const step of current) store.plans.finishStep(plan.id, step.id, { state: "failed", error: message.slice(0, 500) });
         // One line: the dialog reads later lines of the reason as notes added after the failure.
         const shown = sentence(truncate(discordErrorText(e).replace(/\s*\n\s*/g, " "), 300));
         const name = stepNamer(plan);
         const reason = current.length > 0
           ? `${[...new Set(current.map((step) => name(step.id, specOf(step).label)))].join("・")}ができませんでした。${shown}`
           : e instanceof RuleNotRegistered ? message.slice(0, 400) : `実行前の確認ができませんでした。${shown}`;
-        store.transitionPlan(plan.id, ["executing"], "failed", { reason });
-        store.audit(plan.actor, "plan.failed", { step: current[0]?.id, error: message.slice(0, 500) }, plan.id);
+        store.plans.transitionPlan(plan.id, ["executing"], "failed", { reason });
+        store.log.audit(plan.actor, "plan.failed", { step: current[0]?.id, error: message.slice(0, 500) }, plan.id);
         this.deps.log(`変更 ${plan.id} の実行に失敗`, e);
       }
     }
@@ -1124,7 +1124,7 @@ export class Planner {
     const { store } = this.deps;
     for (const draft of plan.rules ?? []) {
       const key = `plan_rule:${plan.id}:${draft.key}`;
-      if (store.getMeta(key)) continue;
+      if (store.meta.getMeta(key)) continue;
       try {
         const resolved: PlanRuleDraft = {
           ...draft,
@@ -1132,7 +1132,7 @@ export class Planner {
           ...(draft.params ? { params: resolveRefs(draft.params, results) } : {}),
         };
         const ruleId = this.deps.rules!.register(plan.guildId, plan.actor.userId, resolved);
-        store.setMeta(key, ruleId);
+        store.meta.setMeta(key, ruleId);
       } catch (e) {
         throw new RuleNotRegistered(`ルール「${draft.name}」を登録できませんでした。${sentence(errorMessage(e))}`);
       }
@@ -1156,43 +1156,43 @@ export class Planner {
   }
 
   async #expire(planId: string): Promise<boolean> {
-    if (!this.deps.store.transitionPlan(planId, ["pending_approval"], "cancelled", { reason: EXPIRED })) return false;
-    this.deps.store.audit({ kind: "system" }, "plan.expire", {}, planId);
+    if (!this.deps.store.plans.transitionPlan(planId, ["pending_approval"], "cancelled", { reason: EXPIRED })) return false;
+    this.deps.store.log.audit({ kind: "system" }, "plan.expire", {}, planId);
     return true;
   }
 
   /** Redraws a plan's dialog from the database. */
   async #refresh(planId: string): Promise<void> {
-    const row = this.deps.store.getPlan(planId);
+    const row = this.deps.store.plans.getPlan(planId);
     if (!row?.channelId || !row.messageId) return;
-    const steps: StepRow[] = this.deps.store.getSteps(planId);
+    const steps: StepRow[] = this.deps.store.plans.getSteps(planId);
     await this.deps.api.channels.editMessage(row.channelId, row.messageId, this.#render(row.plan, { status: row.status, steps, reason: row.reason }));
   }
 
   /** Expires unanswered dialogs and drops old snapshots. Called every minute. */
   async sweep(): Promise<void> {
     const now = this.deps.now();
-    for (const row of this.deps.store.expiredPlans(new Date(now))) {
+    for (const row of this.deps.store.plans.expiredPlans(new Date(now))) {
       if (await this.#expire(row.plan.id)) await this.#refresh(row.plan.id).catch((e) => this.deps.log(`変更 ${row.plan.id} の表示更新に失敗`, e));
     }
   }
 
   /** Drops snapshots past their retention; days long, so an hourly call is enough. */
   pruneSnapshots(): void {
-    this.deps.store.deleteSnapshotsBefore(new Date(this.deps.now() - SNAPSHOT_RETENTION_MS));
+    this.deps.store.plans.deleteSnapshotsBefore(new Date(this.deps.now() - SNAPSHOT_RETENTION_MS));
   }
 
   /** A restart interrupted these plans; whether the in-flight request landed is unknown. */
   async recover(): Promise<void> {
     const { store } = this.deps;
-    for (const id of store.interruptedPlans()) {
-      for (const step of store.getSteps(id)) {
+    for (const id of store.plans.interruptedPlans()) {
+      for (const step of store.plans.getSteps(id)) {
         if (step.state === "in_flight") {
-          store.finishStep(id, step.stepId, { state: "failed", error: "Botの再起動で中断しました(実行されたかは不明です。再開すると送り直します)" });
+          store.plans.finishStep(id, step.stepId, { state: "failed", error: "Botの再起動で中断しました(実行されたかは不明です。再開すると送り直します)" });
         }
       }
-      store.transitionPlan(id, ["executing", "approved"], "failed", { reason: "Botの再起動で中断しました。" });
-      store.audit({ kind: "system" }, "plan.interrupted", {}, id);
+      store.plans.transitionPlan(id, ["executing", "approved"], "failed", { reason: "Botの再起動で中断しました。" });
+      store.log.audit({ kind: "system" }, "plan.interrupted", {}, id);
       await this.#refresh(id).catch((e) => this.deps.log(`変更 ${id} の表示更新に失敗`, e));
     }
   }

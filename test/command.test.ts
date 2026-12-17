@@ -183,12 +183,12 @@ test("enabled command rules are the server's guild commands; /settings is global
   assert.deepEqual(COMMANDS.map((c) => c.name), ["settings"]);
   assert.ok(COMMANDS.every((c) => JSON.stringify(c.contexts) === "[0]"), "server-only");
   assert.equal(await registerGlobalCommands(w.api, w.store, "app"), true);
-  assert.equal(w.store.getMeta(SETTINGS_COMMAND_ID), "900");
+  assert.equal(w.store.meta.getMeta(SETTINGS_COMMAND_ID), "900");
   assert.equal(await registerGlobalCommands(w.api, w.store, "app"), false);
   // An id lost while the commands stayed the same is read back without re-registering.
-  w.store.setMeta(SETTINGS_COMMAND_ID, "");
+  w.store.meta.setMeta(SETTINGS_COMMAND_ID, "");
   assert.equal(await registerGlobalCommands(w.api, w.store, "app"), false);
-  assert.equal(w.store.getMeta(SETTINGS_COMMAND_ID), "901");
+  assert.equal(w.store.meta.getMeta(SETTINGS_COMMAND_ID), "901");
   assert.equal(w.calls.filter((c) => c[0] === "global").length, 1);
 });
 
@@ -281,9 +281,9 @@ test("the owner changes who sees a command's replies from /rules, keeping the ve
     data: { custom_id: `rule:visibility:${rule.id}`, component_type: 3, values: [value] },
   }) as never;
   await w.service.handleInteraction(pick("2", "public"));
-  assert.equal(w.store.getRule(rule.id)!.trigger.command!.visibility, "auto");
+  assert.equal(w.store.rules.getRule(rule.id)!.trigger.command!.visibility, "auto");
   await w.service.handleInteraction(pick("1", "public"));
-  const after = w.store.getRule(rule.id)!;
+  const after = w.store.rules.getRule(rule.id)!;
   assert.equal(after.trigger.command!.visibility, "public");
   assert.equal(after.version, rule.version);
   assert.deepEqual(after.program, rule.program);
@@ -328,7 +328,7 @@ test("the commands section lists every command the presser may run as a link, an
   const w = world();
   const mine = w.admin.save(GUILD, "1", w.definition);
   const gated = w.admin.save(GUILD, "2", { ...w.definition, name: "掃除", trigger: { event: "COMMAND", command: { ...SPEC, name: "cleanup", description: "掃除する", permissions: ["ManageChannels"] } } });
-  w.store.setMeta(guildCommandIdsKey(GUILD), JSON.stringify({ announce: "501", cleanup: "502" }));
+  w.store.meta.setMeta(guildCommandIdsKey(GUILD), JSON.stringify({ announce: "501", cleanup: "502" }));
   const press = (userId: string, custom: string, permissions: bigint, values?: string[]) => ({
     id: "i4", token: "tok", application_id: "app", type: InteractionType.MessageComponent, guild_id: GUILD,
     member: { user: { id: userId }, roles: [], permissions: permissions.toString() },
@@ -352,15 +352,15 @@ test("the commands section lists every command the presser may run as a link, an
   assert.match(last(), new RegExp(`rule:open:${mine.id}`));
   assert.match(last(), new RegExp(`rule:cmddel:${mine.id}`));
   await w.service.handleInteraction(press("1", `rule:cmdvis:${mine.id}`, 0n, ["private"]));
-  assert.equal(w.store.getRule(mine.id)!.trigger.command!.visibility, "private");
+  assert.equal(w.store.rules.getRule(mine.id)!.trigger.command!.visibility, "private");
   await w.service.handleInteraction(press("2", `rule:cmd:${mine.id}`, 0n));
   assert.match(String((w.calls.at(-1)![1] as { content?: string }).content), /作成者だけ/);
   await w.service.handleInteraction(press("1", `rule:cmddel:${mine.id}`, 0n));
   assert.match(last(), new RegExp(`rule:cmddel2:${mine.id}`));
   await w.service.handleInteraction(press("1", `rule:cmddel2:${mine.id}`, 0n));
-  assert.equal(w.store.getRule(mine.id), undefined);
+  assert.equal(w.store.rules.getRule(mine.id), undefined);
   assert.match(last(), /コマンド \/announce とルール「お知らせ」を削除しました/);
-  assert.ok(w.store.getRule(gated.id));
+  assert.ok(w.store.rules.getRule(gated.id));
 });
 
 test("a command acts within the allow list and the runner's permissions; their refusals do not switch the rule off", async () => {
@@ -376,7 +376,7 @@ test("a command acts within the allow list and the runner's permissions; their r
   const rule = w.admin.save(GUILD, "1", w.definition);
   for (let i = 0; i < DEFAULT_LIMITS.maxConsecutiveFailures + 1; i++) await w.service.handleCustomCommand(interaction({ text: "x" }));
   assert.match((w.calls.at(-1)![1] as { content: string }).content, /ManageChannels/);
-  assert.equal(w.store.getRule(rule.id)!.enabled, true);
+  assert.equal(w.store.rules.getRule(rule.id)!.enabled, true);
 });
 
 test("a runner without a judge model still runs the parts that need none; judge() fails without switching the rule off", async () => {
@@ -387,7 +387,7 @@ test("a runner without a judge model still runs the parts that need none; judge(
   for (let i = 0; i < DEFAULT_LIMITS.maxConsecutiveFailures + 1; i++) await w.service.handleCustomCommand(interaction({ text: "x" }));
   assert.ok(asked.length > 0 && asked.every((id) => id === "3"));
   assert.match((w.calls.at(-1)![1] as { content: string }).content, /\/settings/);
-  assert.equal(w.store.getRule(rule.id)!.enabled, true);
+  assert.equal(w.store.rules.getRule(rule.id)!.enabled, true);
 
   // Without judge(), the same runner's command just works.
   w.setCode((b) => (b.reply("ok"), { ok: true, value: null, logs: [] }));
@@ -409,7 +409,7 @@ test("a public command's later() gets its reply's message, and run_as owner runs
   });
   await w.service.handleCustomCommand(interaction({ text: "x" }));
   assert.equal(seen[0].actor.userId, "1", "run_as owner");
-  assert.equal(w.store.countRuleTimers(rule.id), 1);
+  assert.equal(w.store.timers.countRuleTimers(rule.id), 1);
   w.engine.runTimers([GUILD], 1_000_000 + 660_000);
   await w.engine.idle();
   assert.equal(seen[1].eventName, "TIMER");
@@ -434,7 +434,7 @@ test("a public command's later() edits its reply as whoever ran it, so their jud
   });
   await w.service.handleCustomCommand(interaction({ text: "x" }));
   assert.equal(seen[0].actor.userId, "3");
-  assert.equal(w.store.countRuleTimers(rule.id), 1);
+  assert.equal(w.store.timers.countRuleTimers(rule.id), 1);
   w.engine.runTimers([GUILD], 1_000_000 + 660_000);
   await w.engine.idle();
   assert.equal(seen[1].actor.userId, "3");
@@ -629,8 +629,8 @@ test("a command that cannot run says so in the same short form, whatever the rea
   w.admin.resume(GUILD, "1");
   await w.service.handleCustomCommand({ ...(interaction({ text: "x" }) as object), channel: { id: "999" } } as never);
   assert.equal(said(), "⚠️ 実行できませんでした。このチャンネルでは使えません。");
-  const rule = w.store.enabledRules(GUILD, "COMMAND")[0]!;
-  w.store.updateRuleSettings(rule.id, { ...rule, limits: { ...rule.limits, perMinute: 1 } });
+  const rule = w.store.rules.enabledRules(GUILD, "COMMAND")[0]!;
+  w.store.rules.updateRuleSettings(rule.id, { ...rule, limits: { ...rule.limits, perMinute: 1 } });
   await w.service.handleCustomCommand(interaction({ text: "x" }));
   await w.service.handleCustomCommand(interaction({ text: "x" }));
   assert.equal(said(), "⚠️ 実行できませんでした。混み合っています。少し待ってからもう一度使ってください。");

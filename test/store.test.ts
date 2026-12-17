@@ -24,35 +24,35 @@ test("sealed secrets open only with the same master key and owner", () => {
 
 test("keys are stored encrypted and summarized by last four characters", () => {
   const store = new Store(":memory:", master);
-  store.setApiKey("u1", "anthropic", "sk-ant-abcdefgh1234");
+  store.settings.setApiKey("u1", "anthropic", "sk-ant-abcdefgh1234");
   const raw = store.db.prepare("SELECT ciphertext FROM api_keys").get() as { ciphertext: Buffer };
   assert.ok(!raw.ciphertext.toString("latin1").includes("sk-ant"));
-  assert.equal(store.getApiKey("u1", "anthropic"), "sk-ant-abcdefgh1234");
-  assert.deepEqual(store.listKeys("u1"), [{ provider: "anthropic", last4: "1234" }]);
-  assert.equal(store.deleteApiKey("u1", "anthropic"), true);
-  assert.equal(store.getApiKey("u1", "anthropic"), undefined);
+  assert.equal(store.settings.getApiKey("u1", "anthropic"), "sk-ant-abcdefgh1234");
+  assert.deepEqual(store.settings.listKeys("u1"), [{ provider: "anthropic", last4: "1234" }]);
+  assert.equal(store.settings.deleteApiKey("u1", "anthropic"), true);
+  assert.equal(store.settings.getApiKey("u1", "anthropic"), undefined);
 });
 
 test("setup needs a key and the language model; the judge model is optional", () => {
   const store = new Store(":memory:", master);
-  assert.equal(setupStatus(store, "u1").complete, false);
-  store.setApiKey("u1", "anthropic", "sk-ant-abcdefgh1234");
-  assert.deepEqual(setupStatus(store, "u1").missing, ["言語モデル"]);
-  store.setModel("u1", "response", { provider: "anthropic", model: "claude-sonnet-4-5" });
-  assert.equal(setupStatus(store, "u1").complete, true);
-  assert.deepEqual(judgeRef(store.getSettings("u1")), { provider: "anthropic", model: "claude-sonnet-4-5" }, "the language model judges");
-  store.setModel("u1", "judge", { provider: "anthropic", model: "claude-haiku-4-5" });
-  assert.equal(setupStatus(store, "u1").complete, true);
-  assert.equal(judgeRef(store.getSettings("u1"))!.model, "claude-haiku-4-5");
-  store.deleteApiKey("u1", "anthropic");
-  assert.equal(setupStatus(store, "u1").complete, false, "models without their provider's key do not count");
+  assert.equal(setupStatus(store.settings, "u1").complete, false);
+  store.settings.setApiKey("u1", "anthropic", "sk-ant-abcdefgh1234");
+  assert.deepEqual(setupStatus(store.settings, "u1").missing, ["言語モデル"]);
+  store.settings.setModel("u1", "response", { provider: "anthropic", model: "claude-sonnet-4-5" });
+  assert.equal(setupStatus(store.settings, "u1").complete, true);
+  assert.deepEqual(judgeRef(store.settings.getSettings("u1")), { provider: "anthropic", model: "claude-sonnet-4-5" }, "the language model judges");
+  store.settings.setModel("u1", "judge", { provider: "anthropic", model: "claude-haiku-4-5" });
+  assert.equal(setupStatus(store.settings, "u1").complete, true);
+  assert.equal(judgeRef(store.settings.getSettings("u1"))!.model, "claude-haiku-4-5");
+  store.settings.deleteApiKey("u1", "anthropic");
+  assert.equal(setupStatus(store.settings, "u1").complete, false, "models without their provider's key do not count");
 });
 
 test("the model select menus stay within Discord's 25 options", () => {
   const store = new Store(":memory:", master);
-  store.setApiKey("u1", "anthropic", "sk-ant-abcdefgh1234");
-  store.setApiKey("u1", "typesafe", "ts-abcdefgh5678");
-  const panel = JSON.stringify(renderPanel(store, "u1", undefined, "models"));
+  store.settings.setApiKey("u1", "anthropic", "sk-ant-abcdefgh1234");
+  store.settings.setApiKey("u1", "typesafe", "ts-abcdefgh5678");
+  const panel = JSON.stringify(renderPanel(store.settings, "u1", undefined, "models"));
   for (const match of panel.matchAll(/"options":\[(.*?)\]\}/g)) {
     assert.ok((match[1]!.match(/"value"/g) ?? []).length <= 25);
   }
@@ -62,18 +62,18 @@ test("the model select menus stay within Discord's 25 options", () => {
 
 test("every selectable model is offered, with unique custom ids, within the component limit", () => {
   const store = new Store(":memory:", master);
-  store.setApiKey("u1", "anthropic", "sk-ant-abcdefgh1234");
-  store.setApiKey("u1", "typesafe", "ts-abcdefgh5678");
-  store.setApiKey("u1", "zai", "glm-abcdefgh9012");
-  store.setApiKey("u1", "openai", "sk-proj-abcdefgh7890");
-  store.setApiKey("u1", "openrouter", "sk-or-abcdefgh1357");
+  store.settings.setApiKey("u1", "anthropic", "sk-ant-abcdefgh1234");
+  store.settings.setApiKey("u1", "typesafe", "ts-abcdefgh5678");
+  store.settings.setApiKey("u1", "zai", "glm-abcdefgh9012");
+  store.settings.setApiKey("u1", "openai", "sk-proj-abcdefgh7890");
+  store.settings.setApiKey("u1", "openrouter", "sk-or-abcdefgh1357");
   // A warning line is the most the web section ever adds.
-  store.setModel("u1", "response", { provider: "zai", model: selectableModels("zai", "response")[0]!.id });
-  store.setWebTool("u1", "tavily");
-  store.setModel("u1", "code", { provider: "anthropic", model: selectableModels("anthropic", "code")[0]!.id });
-  const models = renderPanel(store, "u1", undefined, "models");
-  const roles = renderPanel(store, "u1", undefined, "roles");
-  assert.match(JSON.stringify(renderPanel(store, "u1", undefined, "lookup")), /Tavilyのキーがない/);
+  store.settings.setModel("u1", "response", { provider: "zai", model: selectableModels("zai", "response")[0]!.id });
+  store.settings.setWebTool("u1", "tavily");
+  store.settings.setModel("u1", "code", { provider: "anthropic", model: selectableModels("anthropic", "code")[0]!.id });
+  const models = renderPanel(store.settings, "u1", undefined, "models");
+  const roles = renderPanel(store.settings, "u1", undefined, "roles");
+  assert.match(JSON.stringify(renderPanel(store.settings, "u1", undefined, "lookup")), /Tavilyのキーがない/);
   const selects: { custom_id: string; options: { value: string }[] }[] = [];
   let components = 0;
   const walk = (node: unknown): void => {
@@ -162,7 +162,7 @@ test("custom ids parse into panel actions and reject unknown models", () => {
 
 test("the audit log keeps actions without secrets", () => {
   const store = new Store(":memory:", master);
-  store.audit({ kind: "user", userId: "u1", via: "panel" }, "llm.key.set", { provider: "anthropic" });
+  store.log.audit({ kind: "user", userId: "u1", via: "panel" }, "llm.key.set", { provider: "anthropic" });
   const row = store.db.prepare("SELECT action, detail_json FROM audit_log").get() as { action: string; detail_json: string };
   assert.equal(row.action, "llm.key.set");
   assert.equal(row.detail_json, '{"provider":"anthropic"}');
@@ -178,32 +178,32 @@ test("models that cannot turn thinking off get their lightest level", () => {
 
 test("keys and settings of providers the bot dropped are ignored", () => {
   const store = new Store(":memory:", master);
-  store.setApiKey("u1", "anthropic", "sk-ant-abcdefgh1234");
+  store.settings.setApiKey("u1", "anthropic", "sk-ant-abcdefgh1234");
   store.db.prepare("INSERT INTO api_keys (user_id, provider, ciphertext, wrapped_dek, last4, created_at) VALUES ('u1', 'opencode-go', x'00', x'00', 'abcd', 0)").run();
   store.db.prepare("INSERT INTO user_settings (user_id, default_provider, default_model) VALUES ('u1', 'opencode-go', 'glm-5.3')").run();
-  assert.deepEqual(store.listKeys("u1").map((k) => k.provider), ["anthropic"]);
-  assert.equal(store.getSettings("u1").response, null);
-  assert.doesNotThrow(() => renderPanel(store, "u1"));
+  assert.deepEqual(store.settings.listKeys("u1").map((k) => k.provider), ["anthropic"]);
+  assert.equal(store.settings.getSettings("u1").response, null);
+  assert.doesNotThrow(() => renderPanel(store.settings, "u1"));
 });
 
 test("a Tavily key alone does not complete setup, and the web tool defaults to the model's own", () => {
   const store = new Store(":memory:", master);
-  store.setApiKey("u1", "tavily", "tvly-abcdefgh3456");
-  assert.ok(setupStatus(store, "u1").missing.includes("APIキー"));
-  assert.equal(store.getSettings("u1").web, "auto");
-  store.setWebTool("u1", "tavily");
-  assert.equal(store.getSettings("u1").web, "tavily");
-  assert.doesNotMatch(JSON.stringify(renderPanel(store, "u1")), /llm:model:response:tavily/);
+  store.settings.setApiKey("u1", "tavily", "tvly-abcdefgh3456");
+  assert.ok(setupStatus(store.settings, "u1").missing.includes("APIキー"));
+  assert.equal(store.settings.getSettings("u1").web, "auto");
+  store.settings.setWebTool("u1", "tavily");
+  assert.equal(store.settings.getSettings("u1").web, "tavily");
+  assert.doesNotMatch(JSON.stringify(renderPanel(store.settings, "u1")), /llm:model:response:tavily/);
   // What is missing is said on the home page only.
-  assert.match(JSON.stringify(renderPanel(store, "u1")), /⚠️ まだ設定していないものがあります: APIキー、言語モデル/);
-  assert.doesNotMatch(JSON.stringify(renderPanel(store, "u1", undefined, "keys")), /まだ設定していない/);
+  assert.match(JSON.stringify(renderPanel(store.settings, "u1")), /⚠️ まだ設定していないものがあります: APIキー、言語モデル/);
+  assert.doesNotMatch(JSON.stringify(renderPanel(store.settings, "u1", undefined, "keys")), /まだ設定していない/);
 });
 
 test("OpenRouter models are typed in, and the one chosen is shown in its role's menu", () => {
   const store = new Store(":memory:", master);
-  store.setApiKey("u1", "anthropic", "sk-ant-abcdefgh1234");
-  store.setApiKey("u1", "openrouter", "sk-or-abcdefgh1357");
-  const before = JSON.stringify(renderPanel(store, "u1", undefined, "models"));
+  store.settings.setApiKey("u1", "anthropic", "sk-ant-abcdefgh1234");
+  store.settings.setApiKey("u1", "openrouter", "sk-or-abcdefgh1357");
+  const before = JSON.stringify(renderPanel(store.settings, "u1", undefined, "models"));
   const typedOption = (page: "models" | "roles", role: string) => {
     let found = false;
     const walk = (node: unknown): void => {
@@ -213,14 +213,14 @@ test("OpenRouter models are typed in, and the one chosen is shown in its role's 
       if (c.custom_id?.startsWith(`llm:model:${role}:`) && c.options?.some((o) => o.value === "typed")) found = true;
       walk(c.components);
     };
-    walk(renderPanel(store, "u1", undefined, page).components);
+    walk(renderPanel(store.settings, "u1", undefined, page).components);
     return found;
   };
   for (const role of ["response", "judge"]) assert.ok(typedOption("models", role), role);
   for (const role of ["addressee", "code", "reaction"]) assert.ok(typedOption("roles", role), role);
   assert.doesNotMatch(before, /"openrouter\//, "hundreds of models stay out of the menus");
-  store.setModel("u1", "response", { provider: "openrouter", model: "anthropic/claude-sonnet-5" });
-  const after = renderPanel(store, "u1", undefined, "models");
+  store.settings.setModel("u1", "response", { provider: "openrouter", model: "anthropic/claude-sonnet-5" });
+  const after = renderPanel(store.settings, "u1", undefined, "models");
   const values: Array<{ value: string; default?: boolean; label?: string }> = [];
   const walk = (node: unknown): void => {
     if (Array.isArray(node)) return node.forEach(walk);
@@ -231,7 +231,7 @@ test("OpenRouter models are typed in, and the one chosen is shown in its role's 
   };
   walk(after.components);
   assert.deepEqual(values.filter((o) => o.value.startsWith("openrouter/")), [{ value: "openrouter/anthropic/claude-sonnet-5", default: true, label: values.find((o) => o.value.startsWith("openrouter/"))!.label, description: "OpenRouter · anthropic/claude-sonnet-5" } as never]);
-  assert.ok(setupStatus(store, "u1").missing.every((m) => !m.startsWith("言語")));
+  assert.ok(setupStatus(store.settings, "u1").missing.every((m) => !m.startsWith("言語")));
   // OpenRouter's own routers keep their prefix; a pasted "openrouter/" before another id is dropped.
   assert.equal(typedModelId("response", "openrouter/free"), "openrouter/free");
   assert.equal(typedModelId("response", " openrouter/auto "), "openrouter/auto");
@@ -244,33 +244,33 @@ test("OpenRouter models are typed in, and the one chosen is shown in its role's 
 
 test("the settings panel moves between its pages with buttons, each well within Discord's limits", () => {
   const store = new Store(":memory:", master);
-  for (const [p, k] of [["anthropic", "sk-ant-abcdefgh1234"], ["typesafe", "ts-abcdefgh5678"], ["zai", "glm-abcdefgh9012"], ["tavily", "tvly-abcdefgh3456"], ["openai", "sk-proj-abcdefgh7890"], ["openrouter", "sk-or-abcdefgh1357"]] as const) store.setApiKey("u1", p, k);
-  store.setModel("u1", "response", { provider: "anthropic", model: "claude-sonnet-4-5" });
+  for (const [p, k] of [["anthropic", "sk-ant-abcdefgh1234"], ["typesafe", "ts-abcdefgh5678"], ["zai", "glm-abcdefgh9012"], ["tavily", "tvly-abcdefgh3456"], ["openai", "sk-proj-abcdefgh7890"], ["openrouter", "sk-or-abcdefgh1357"]] as const) store.settings.setApiKey("u1", p, k);
+  store.settings.setModel("u1", "response", { provider: "anthropic", model: "claude-sonnet-4-5" });
   const count = (node: unknown): number => Array.isArray(node) ? node.reduce((n, c) => n + count(c), 0) : node && typeof node === "object" ? (typeof (node as { type?: unknown }).type === "number" ? 1 : 0) + count((node as { components?: unknown }).components) : 0;
-  const home = JSON.stringify(renderPanel(store, "u1"));
+  const home = JSON.stringify(renderPanel(store.settings, "u1"));
   assert.match(home, /llm:page:keys/);
   assert.match(home, /llm:page:models/);
   assert.match(home, /判定モデル\*\*: 言語モデルと同じ/);
   assert.match(home, /読み取りの範囲\*\*: 毎回確認する/);
-  assert.match(JSON.stringify(renderPanel(store, "u1", undefined, "lookup")), /llm:read:scope/);
-  assert.match(JSON.stringify(renderPanel(store, "u1", undefined, "lookup")), /llm:web:tool/);
-  assert.match(JSON.stringify(renderPanel(store, "u1", undefined, "roles")), /llm:model:addressee:/);
+  assert.match(JSON.stringify(renderPanel(store.settings, "u1", undefined, "lookup")), /llm:read:scope/);
+  assert.match(JSON.stringify(renderPanel(store.settings, "u1", undefined, "lookup")), /llm:web:tool/);
+  assert.match(JSON.stringify(renderPanel(store.settings, "u1", undefined, "roles")), /llm:model:addressee:/);
   assert.deepEqual(parseCustomId("llm:page:advanced"), { kind: "page", page: "roles" }, "panels opened before the move");
-  assert.doesNotMatch(JSON.stringify(renderPanel(store, "u1", undefined, "models")), /llm:model:(addressee|code|reaction):/);
+  assert.doesNotMatch(JSON.stringify(renderPanel(store.settings, "u1", undefined, "models")), /llm:model:(addressee|code|reaction):/);
   assert.doesNotMatch(home, /llm:model:/);
-  const keys = JSON.stringify(renderPanel(store, "u1", undefined, "keys"));
+  const keys = JSON.stringify(renderPanel(store.settings, "u1", undefined, "keys"));
   assert.match(keys, /llm:key:set/);
   assert.match(keys, /llm:page:home/);
-  for (const page of ["home", "keys", "models", "roles", "lookup"] as const) assert.ok(count(renderPanel(store, "u1", undefined, page).components) <= 40, page);
+  for (const page of ["home", "keys", "models", "roles", "lookup"] as const) assert.ok(count(renderPanel(store.settings, "u1", undefined, page).components) <= 40, page);
   // Discord rejects a message whose components share a custom_id.
   for (const page of ["home", "keys", "models", "roles", "lookup"] as const) {
-    const ids = [...JSON.stringify(renderPanel(store, "u1", undefined, page)).matchAll(/"custom_id":"([^"]+)"/g)].map((m) => m[1]);
+    const ids = [...JSON.stringify(renderPanel(store.settings, "u1", undefined, page)).matchAll(/"custom_id":"([^"]+)"/g)].map((m) => m[1]);
     assert.equal(new Set(ids).size, ids.length, `duplicate custom_id on ${page}`);
   }
   // The rules are a section of the panel, and their panel leads back here.
   assert.match(home, /rule:home:/);
   assert.equal(SETTINGS_HOME_ID, CUSTOM_ID.page("home"));
-  const rows = (renderPanel(store, "u1", undefined, "keys").components[0] as { components: Array<{ type: number; components?: Array<{ type: number }> }> }).components.filter((c) => c.type === 1 && c.components!.every((b) => b.type === 2));
+  const rows = (renderPanel(store.settings, "u1", undefined, "keys").components[0] as { components: Array<{ type: number; components?: Array<{ type: number }> }> }).components.filter((c) => c.type === 1 && c.components!.every((b) => b.type === 2));
   assert.ok(rows.every((r) => r.components!.length <= 3));
 });
 
@@ -278,12 +278,12 @@ test("a person who chose Claude's web tools moves to the response model's standa
   const dir = mkdtempSync(join(tmpdir(), "store-"));
   const path = join(dir, "bot.db");
   const before = new Store(path, master);
-  before.setWebTool("u1", "tavily");
+  before.settings.setWebTool("u1", "tavily");
   before.db.prepare("UPDATE user_settings SET web_tool = 'anthropic' WHERE user_id = 'u1'").run();
   before.db.close();
   const after = new Store(path, master);
   assert.equal(after.db.prepare("SELECT web_tool FROM user_settings WHERE user_id = 'u1'").pluck().get(), "auto");
-  assert.equal(after.getSettings("u1").web, "auto");
+  assert.equal(after.settings.getSettings("u1").web, "auto");
   after.db.close();
   rmSync(dir, { recursive: true });
 });
@@ -324,7 +324,7 @@ test("enabledRules picks the same rules, in the same order, as filtering every r
     if (shape === 1) trigger.events = [];
     if (shape === 2) trigger.events = Array.from({ length: 1 + random(4) }, pick);
     if (shape === 3) trigger.events = [trigger.event, pick()];
-    store.insertRule({
+    store.rules.insertRule({
       id: `r${i}`,
       guildId,
       ownerId: "u",
@@ -346,11 +346,11 @@ test("enabledRules picks the same rules, in the same order, as filtering every r
   }
   for (const guildId of ["g", "other", "none"]) {
     for (const event of names) {
-      const expected = store.listRules(guildId).filter((r) => r.enabled && triggerEvents(r.trigger).includes(event));
-      assert.deepEqual(store.enabledRules(guildId, event), expected, `${guildId} ${event}`);
+      const expected = store.rules.listRules(guildId).filter((r) => r.enabled && triggerEvents(r.trigger).includes(event));
+      assert.deepEqual(store.rules.enabledRules(guildId, event), expected, `${guildId} ${event}`);
     }
   }
-  assert.ok(names.filter((e) => store.enabledRules("g", e).length > 1).length > 10, "the sample covers most events");
+  assert.ok(names.filter((e) => store.rules.enabledRules("g", e).length > 1).length > 10, "the sample covers most events");
 });
 
 test("old rule runs are deleted through the started_at index, and newer ones stay", () => {
@@ -360,7 +360,7 @@ test("old rule runs are deleted through the started_at index, and newer ones sta
   const insert = store.db.prepare("INSERT INTO rule_runs (rule_id, rule_version, event_id, outcome, started_at) VALUES ('r', 1, 'e', 'executed', ?)");
   insert.run("2026-01-01T00:00:00.000Z");
   insert.run("2026-03-01T00:00:00.000Z");
-  store.deleteRuleRunsBefore(new Date("2026-02-01T00:00:00.000Z"));
+  store.runs.deleteRuleRunsBefore(new Date("2026-02-01T00:00:00.000Z"));
   assert.deepEqual(store.db.prepare("SELECT started_at FROM rule_runs").pluck().all(), ["2026-03-01T00:00:00.000Z"]);
 });
 
@@ -368,25 +368,25 @@ test("a kept program's used_at is written at most once a day", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-01-01T00:00:00.000Z") });
   const store = new Store(":memory:", master);
   const usedAt = () => store.db.prepare("SELECT used_at FROM js_bytecode WHERE key = 'k'").pluck().get();
-  store.setBytecode("k", Buffer.from("b"));
+  store.bytecode.setBytecode("k", Buffer.from("b"));
   t.mock.timers.tick(60 * 60_000);
-  assert.deepEqual(store.getBytecode("k"), Buffer.from("b"));
-  store.touchBytecode("k");
+  assert.deepEqual(store.bytecode.getBytecode("k"), Buffer.from("b"));
+  store.bytecode.touchBytecode("k");
   assert.equal(usedAt(), "2026-01-01T00:00:00.000Z");
   t.mock.timers.tick(24 * 60 * 60_000);
-  store.touchBytecode("k");
+  store.bytecode.touchBytecode("k");
   assert.equal(usedAt(), "2026-01-02T01:00:00.000Z");
   t.mock.timers.tick(60_000);
-  store.getBytecode("k");
+  store.bytecode.getBytecode("k");
   assert.equal(usedAt(), "2026-01-02T01:00:00.000Z");
 });
 
 test("the settings pages say each thing once, name models rather than ids, and keep the moves gray", () => {
   const store = new Store(":memory:", master);
-  store.setApiKey("u1", "anthropic", "sk-ant-abcdefgh1234");
-  store.setApiKey("u1", "tavily", "tvly-abcdefgh5678");
+  store.settings.setApiKey("u1", "anthropic", "sk-ant-abcdefgh1234");
+  store.settings.setApiKey("u1", "tavily", "tvly-abcdefgh5678");
   const model = selectableModels("anthropic", "response")[0]!;
-  store.setModel("u1", "response", { provider: "anthropic", model: model.id });
+  store.settings.setModel("u1", "response", { provider: "anthropic", model: model.id });
   const buttons = (view: { components: unknown[] }): Array<{ label: string; style: number }> => {
     const found: Array<{ label: string; style: number }> = [];
     const walk = (node: unknown): void => {
@@ -399,7 +399,7 @@ test("the settings pages say each thing once, name models rather than ids, and k
     walk(view.components);
     return found;
   };
-  const home = renderPanel(store, "u1");
+  const home = renderPanel(store.settings, "u1");
   const homeText = JSON.stringify(home);
   assert.match(homeText, /"## 設定"/);
   assert.doesNotMatch(homeText, /あなたにだけ見えています/);
@@ -407,7 +407,7 @@ test("the settings pages say each thing once, name models rather than ids, and k
   assert.doesNotMatch(homeText, new RegExp(`${model.id}\\(`));
   // Moving between screens is gray; nothing on the settings pages asks for an action.
   assert.ok(buttons(home).every((b) => b.style === ButtonStyle.Secondary), JSON.stringify(buttons(home)));
-  const keys = JSON.stringify(renderPanel(store, "u1", undefined, "keys"));
+  const keys = JSON.stringify(renderPanel(store.settings, "u1", undefined, "keys"));
   assert.match(keys, /Tavily · 末尾 `/);
   // Keys not registered are offered only in the select.
   assert.doesNotMatch(keys, /未登録|OpenAI · /);
@@ -415,15 +415,39 @@ test("the settings pages say each thing once, name models rather than ids, and k
   assert.doesNotMatch(keys, /Webツール\)/);
   assert.match(JSON.stringify(keyModal("anthropic")), /Claude API のキー/);
   assert.doesNotMatch(JSON.stringify(keyModal("anthropic")), /placeholder/);
-  const models = JSON.stringify(renderPanel(store, "u1", undefined, "models"));
+  const models = JSON.stringify(renderPanel(store.settings, "u1", undefined, "models"));
   // A page holds its own settings: what each model is for is in docs/settings.md, and the moves are on the home page only.
   assert.match(models, /"\*\*判定モデル\*\*\\n-# 軽いモデルが向いています"/);
   assert.doesNotMatch(models, /Botがあなたのキーで使うモデルです|返事を書く|judge\(\)/);
   for (const page of ["keys", "models", "roles", "lookup"] as const) {
-    const view = renderPanel(store, "u1", undefined, page);
+    const view = renderPanel(store.settings, "u1", undefined, page);
     assert.deepEqual(buttons(view).map((b) => b.label).filter((l) => l !== "用途別のモデル"), ["← 設定のトップへ"], page);
     assert.doesNotMatch(JSON.stringify(view), /設定は済んで|まだ設定していない/, page);
   }
   assert.deepEqual(buttons(home).map((b) => b.label), ["APIキー", "モデル", "ハーネス", "ルール", "コマンド", "Wasm"]);
   assert.doesNotMatch(homeText, /設定は済んで/);
+});
+
+test("settings, conversations, metadata and audit writes share one transaction", () => {
+  const store = new Store(":memory:", master);
+  try {
+    store.meta.setMeta("run", "old");
+    assert.throws(() => store.transaction(() => {
+      store.settings.setReadScope("u1", "always");
+      store.conversations.saveConversation({ channelId: "c1", startedBy: "u1", awakeUntil: 100 });
+      store.transaction(() => store.meta.setMeta("run", "new"));
+      store.log.audit({ kind: "system" }, "test");
+      assert.equal(store.meta.getMeta("run"), "new");
+      assert.equal(store.settings.getSettings("u1").readScope, "always");
+      assert.equal(store.conversations.awakeUntil(0), 100);
+      assert.equal(store.db.prepare("SELECT count(*) FROM audit_log").pluck().get(), 1);
+      throw new Error("rollback");
+    }), /rollback/);
+    assert.equal(store.meta.getMeta("run"), "old");
+    assert.equal(store.settings.getSettings("u1").readScope, "ask");
+    assert.equal(store.conversations.getConversation("c1"), undefined);
+    assert.equal(store.db.prepare("SELECT count(*) FROM audit_log").pluck().get(), 0);
+  } finally {
+    store.close();
+  }
 });

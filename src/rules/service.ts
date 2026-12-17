@@ -50,7 +50,7 @@ export const MAX_RULES_PER_PLAN = 5;
 
 export interface RuleServiceDeps {
   api: API;
-  store: Store;
+  store: Pick<Store, "rules" | "runs" | "timers" | "meta" | "log">;
   caches: Pick<GuildCaches, "get">;
   admin: RuleAdmin;
   engine: Pick<RuleEngine, "evaluate" | "ownerReader" | "runCommand" | "dispatchInteraction">;
@@ -150,7 +150,7 @@ export class RuleService {
     if (event === null) return { source: null, outcome: "no_event", lines: [], problems: [], logs: [] };
     // A saved rule (or a new version of one) is tried on its current state; nothing a dry run sets is kept.
     const saved = rule.id ?? rule.replaces;
-    const state = saved && this.deps.store.getRule(saved)?.ownerId === ownerId ? this.deps.store.getRuleState(saved) : null;
+    const state = saved && this.deps.store.rules.getRule(saved)?.ownerId === ownerId ? this.deps.store.rules.getRuleState(saved) : null;
     const result = await this.deps.engine.evaluate({ guildId, ownerId, program: rule.program, ...(rule.params ? { params: rule.params } : {}) }, event, reader, rule.trigger.event, undefined, state);
     if (result.kind === "error") return { source, outcome: "error", lines: [], problems: [result.error], logs: result.logs };
     const kept = {
@@ -228,7 +228,7 @@ export class RuleService {
       /** Who saw the replaced command's replies: a new version keeps it unless the request says otherwise. */
       let kept: CommandVisibility | undefined;
       if (r.replaces) {
-        const rule = this.deps.store.getRule(r.replaces);
+        const rule = this.deps.store.rules.getRule(r.replaces);
         // Someone else's rule reads the same as a missing one, so its id tells nothing.
         if (!rule || rule.guildId !== input.guildId || rule.ownerId !== input.ownerId) own.push(`ルール ${r.replaces} は見つからないか、あなたのルールではありません(直せるのは作成者だけです)`);
         else {
@@ -321,7 +321,7 @@ export class RuleService {
 
   /** A command name must be free in the server, counting this plan's earlier rules; `replaces` may keep its own. */
   commandNameProblems(guildId: string, name: string, replaces: string | undefined, earlier: Array<string | undefined> = []): string[] {
-    const others = this.deps.store.enabledRules(guildId, "COMMAND").filter((rule) => rule.id !== replaces);
+    const others = this.deps.store.rules.enabledRules(guildId, "COMMAND").filter((rule) => rule.id !== replaces);
     const taken = new Set([...others.map((rule) => rule.trigger.command?.name ?? ""), ...earlier.filter((n): n is string => !!n)]);
     const problems = commandProblems({ name, description: "-" }, taken).filter((p) => p.includes("使っています"));
     if (!taken.has(name) && others.length >= MAX_CUSTOM_COMMANDS) problems.push(`コマンドは1つのサーバーに${MAX_CUSTOM_COMMANDS}個までです`);
@@ -388,14 +388,14 @@ export class RuleService {
   runsFor(guildId: string, ownerId: string, ruleId: string, shareable: Set<string>, limit: number): RuleRun[] | null {
     const item = this.rulesFor(guildId, ownerId, shareable).find((r) => r.rule.id === ruleId);
     if (!item?.shown) return null;
-    return this.deps.store.recentRuleRuns(ruleId, limit);
+    return this.deps.store.runs.recentRuleRuns(ruleId, limit);
   }
 
   /** The state, like the runs, can carry event data, so it comes only with a rule that may be shown here. */
   rulesFor(guildId: string, ownerId: string, shareable: Set<string>): Array<{ rule: Rule; shown: boolean; state?: unknown }> {
-    return this.deps.store.listRules(guildId, ownerId).map((rule) => {
+    return this.deps.store.rules.listRules(guildId, ownerId).map((rule) => {
       const shown = pinnedIds(rule).every((id) => shareable.has(id));
-      return { rule, shown, ...(shown ? { state: this.deps.store.getRuleState(rule.id) } : {}) };
+      return { rule, shown, ...(shown ? { state: this.deps.store.rules.getRuleState(rule.id) } : {}) };
     });
   }
 
@@ -409,7 +409,7 @@ export class RuleService {
     const guildId = interaction.guild_id;
     const member = interaction.member;
     if (!guildId || !member) return true;
-    const rule = store.enabledRules(guildId, "COMMAND").find((r) => r.trigger.command?.name === name);
+    const rule = store.rules.enabledRules(guildId, "COMMAND").find((r) => r.trigger.command?.name === name);
     const ephemeral = (content: string) => replyEphemeral(api, interaction, content);
     if (!rule?.trigger.command) {
       await ephemeral("このコマンドは今は使えません(ルールが止まっているか、削除されました)");
@@ -455,7 +455,7 @@ export class RuleService {
       const message = await api.interactions.editReply(interaction.application_id, interaction.token, body);
       if (!privately && visibility === "public") shown = message;
     }
-    if (shown && report.timers?.length) store.setRuleTimersMessage(report.timers, shown.channel_id, shown.id);
+    if (shown && report.timers?.length) store.timers.setRuleTimersMessage(report.timers, shown.channel_id, shown.id);
     return true;
   }
 
@@ -497,7 +497,7 @@ export class RuleService {
       canSeeAll: admin.canSeeAll(guildId, userId),
       canHalt: admin.canHalt(guildId, userId),
       halted: admin.halted(guildId),
-      lastRuns: new Map(rules.map((r) => [r.id, store.recentRuleRuns(r.id, 1)[0]])),
+      lastRuns: new Map(rules.map((r) => [r.id, store.runs.recentRuleRuns(r.id, 1)[0]])),
       ...(notice ? { notice } : {}),
     });
   }
@@ -506,7 +506,7 @@ export class RuleService {
     const { admin } = this.deps;
     const rule = admin.get(guildId, userId, ruleId);
     return detailView(
-      { rule, userId, runs: admin.runs(guildId, userId, ruleId), can: admin.abilities(guildId, userId, rule), state: this.deps.store.getRuleState(rule.id), halted: admin.halted(guildId) !== null, ...this.#wasmSource(rule), ...extra },
+      { rule, userId, runs: admin.runs(guildId, userId, ruleId), can: admin.abilities(guildId, userId, rule), state: this.deps.store.rules.getRuleState(rule.id), halted: admin.halted(guildId) !== null, ...this.#wasmSource(rule), ...extra },
       cacheLabel(this.deps.caches.get(guildId)?.guild),
     );
   }
@@ -521,7 +521,7 @@ export class RuleService {
       const needed = permissionBits(r.trigger.command!.permissions);
       return holdsPermissions(bits, needed);
     };
-    const rules = this.deps.store
+    const rules = this.deps.store.rules
       .listRules(guildId)
       .filter((r) => r.trigger.command && triggerEvents(r.trigger).includes("COMMAND") && (r.ownerId === userId || (r.enabled && canRun(r))))
       .sort((a, b) => a.trigger.command!.name.localeCompare(b.trigger.command!.name));
@@ -634,8 +634,8 @@ export class RuleService {
             await ephemeral("状態を消せるのは作成者だけです");
             return true;
           }
-          this.deps.store.setRuleState(rule.id, null);
-          this.deps.store.audit({ kind: "user", userId, via: "panel" }, "rule.clear_state", {}, undefined, rule.id);
+          this.deps.store.rules.setRuleState(rule.id, null);
+          this.deps.store.log.audit({ kind: "user", userId, via: "panel" }, "rule.clear_state", {}, undefined, rule.id);
           await update(this.#detail(guildId, userId, rule.id, { page: "runs", notice: "状態を消しました" }));
           return true;
         }

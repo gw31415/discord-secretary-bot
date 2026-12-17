@@ -23,26 +23,26 @@ export const COMMANDS: RESTPutAPIApplicationCommandsJSONBody = [
 ];
 
 /** The server's custom commands; the bot's own are global and not repeated here. */
-export function guildCommands(store: Store, guildId: string): RESTPutAPIApplicationGuildCommandsJSONBody {
-  return store.enabledRules(guildId, "COMMAND").flatMap((r) => (r.trigger.command ? [commandJson(r.trigger.command)] : []));
+export function guildCommands(store: Pick<Store, "rules">, guildId: string): RESTPutAPIApplicationGuildCommandsJSONBody {
+  return store.rules.enabledRules(guildId, "COMMAND").flatMap((r) => (r.trigger.command ? [commandJson(r.trigger.command)] : []));
 }
 
 /** Where /settings's id is kept, for messages that link to the command (</settings:id>). */
 export const SETTINGS_COMMAND_ID = "command_id:settings";
 
 /** /settings, the same in every server; rules are one of its sections. */
-export async function registerGlobalCommands(api: API, store: Store, applicationId: string): Promise<boolean> {
+export async function registerGlobalCommands(api: API, store: Pick<Store, "meta">, applicationId: string): Promise<boolean> {
   const hash = sha256Hex(JSON.stringify(COMMANDS));
   const key = "commands_hash:global";
-  const unchanged = store.getMeta(key) === hash;
-  if (unchanged && store.getMeta(SETTINGS_COMMAND_ID)) return false;
+  const unchanged = store.meta.getMeta(key) === hash;
+  if (unchanged && store.meta.getMeta(SETTINGS_COMMAND_ID)) return false;
   // Reading the commands back costs no creation quota, so a missing id is fetched.
   const registered = unchanged
     ? await api.applicationCommands.getGlobalCommands(applicationId)
     : await api.applicationCommands.bulkOverwriteGlobalCommands(applicationId, COMMANDS);
   const settings = registered.find((c) => c.name === "settings");
-  if (settings) store.setMeta(SETTINGS_COMMAND_ID, settings.id);
-  store.setMeta(key, hash);
+  if (settings) store.meta.setMeta(SETTINGS_COMMAND_ID, settings.id);
+  store.meta.setMeta(key, hash);
   return !unchanged;
 }
 
@@ -51,24 +51,24 @@ export function guildCommandIdsKey(guildId: string): string {
   return `command_ids:${guildId}`;
 }
 
-export async function registerCommands(api: API, store: Store, applicationId: string, guildId: string): Promise<boolean> {
+export async function registerCommands(api: API, store: Pick<Store, "meta" | "rules">, applicationId: string, guildId: string): Promise<boolean> {
   const commands = guildCommands(store, guildId);
   const hash = sha256Hex(JSON.stringify({ guildId, commands }));
   const key = `commands_hash:${guildId}`;
-  const unchanged = store.getMeta(key) === hash;
-  if (unchanged && store.getMeta(guildCommandIdsKey(guildId))) return false;
+  const unchanged = store.meta.getMeta(key) === hash;
+  if (unchanged && store.meta.getMeta(guildCommandIdsKey(guildId))) return false;
   const registered = unchanged
     ? await api.applicationCommands.getGuildCommands(applicationId, guildId)
     : await api.applicationCommands.bulkOverwriteGuildCommands(applicationId, guildId, commands);
-  store.setMeta(guildCommandIdsKey(guildId), JSON.stringify(Object.fromEntries(registered.map((c) => [c.name, c.id]))));
-  store.setMeta(key, hash);
+  store.meta.setMeta(guildCommandIdsKey(guildId), JSON.stringify(Object.fromEntries(registered.map((c) => [c.name, c.id]))));
+  store.meta.setMeta(key, hash);
   return !unchanged;
 }
 
 /** The ids registered for a server's guild commands; empty until the first registration. */
-export function guildCommandIds(store: Store, guildId: string): Record<string, string> {
+export function guildCommandIds(store: Pick<Store, "meta">, guildId: string): Record<string, string> {
   try {
-    return JSON.parse(store.getMeta(guildCommandIdsKey(guildId)) ?? "{}") as Record<string, string>;
+    return JSON.parse(store.meta.getMeta(guildCommandIdsKey(guildId)) ?? "{}") as Record<string, string>;
   } catch {
     return {};
   }

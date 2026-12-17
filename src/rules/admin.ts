@@ -27,7 +27,7 @@ import type { Rule, RuleDefinition, RuleRun } from "./types.ts";
 export class AdminDenied extends Error {}
 
 export interface AdminDeps {
-  store: Store;
+  store: Pick<Store, "rules" | "runs" | "plans" | "meta" | "log">;
   caches: Pick<GuildCaches, "get">;
   selfId: () => string;
   now: () => number;
@@ -57,7 +57,7 @@ export class RuleAdmin {
   }
 
   #rule(guildId: string, ruleId: string): Rule {
-    const rule = this.deps.store.getRule(ruleId);
+    const rule = this.deps.store.rules.getRule(ruleId);
     if (!rule || rule.guildId !== guildId) throw new AdminDenied("ルールが見つかりません");
     return rule;
   }
@@ -72,7 +72,7 @@ export class RuleAdmin {
 
   /** Own rules, or every rule of the server for someone with View Audit Log. */
   list(guildId: string, userId: string): Rule[] {
-    return this.deps.store.listRules(guildId, this.canSeeAll(guildId, userId) ? undefined : userId);
+    return this.deps.store.rules.listRules(guildId, this.canSeeAll(guildId, userId) ? undefined : userId);
   }
 
   get(guildId: string, userId: string, ruleId: string): Rule {
@@ -84,7 +84,7 @@ export class RuleAdmin {
 
   runs(guildId: string, userId: string, ruleId: string, limit = 5): RuleRun[] {
     this.get(guildId, userId, ruleId);
-    return this.deps.store.recentRuleRuns(ruleId, limit);
+    return this.deps.store.runs.recentRuleRuns(ruleId, limit);
   }
 
   /** What the viewer may do with a rule, for drawing buttons. */
@@ -111,7 +111,7 @@ export class RuleAdmin {
   #commandClash(guildId: string, ownerId: string, trigger: RuleDefinition["trigger"], self?: string): string[] {
     const name = trigger.command?.name;
     if (!name) return [];
-    const other = this.deps.store.enabledRules(guildId, "COMMAND").find((r) => r.id !== self && r.trigger.command?.name === name);
+    const other = this.deps.store.rules.enabledRules(guildId, "COMMAND").find((r) => r.id !== self && r.trigger.command?.name === name);
     if (!other) return [];
     // Someone else's rule is not named; the command itself is visible to everyone anyway.
     return [other.ownerId === ownerId ? `コマンド名 /${name} はルール「${other.name}」が使っています` : `コマンド名 /${name} はほかの人のルールが使っています`];
@@ -133,9 +133,9 @@ export class RuleAdmin {
     if (replaces) {
       const old = this.#rule(guildId, replaces);
       if (old.ownerId !== ownerId) throw new AdminDenied("ルールを直せるのは作成者だけです");
-      store.updateRuleDefinition(old.id, definition, old.version + 1);
-      store.audit(actor, "rule.approve", { guildId, version: old.version + 1, trigger: definition.trigger, allow: definition.allow }, undefined, old.id);
-      return store.getRule(old.id)!;
+      store.rules.updateRuleDefinition(old.id, definition, old.version + 1);
+      store.log.audit(actor, "rule.approve", { guildId, version: old.version + 1, trigger: definition.trigger, allow: definition.allow }, undefined, old.id);
+      return store.rules.getRule(old.id)!;
     }
     const now = new Date(this.deps.now()).toISOString();
     const rule: Rule = {
@@ -150,8 +150,8 @@ export class RuleAdmin {
       createdAt: now,
       updatedAt: now,
     };
-    store.insertRule(rule);
-    store.audit(actor, "rule.approve", { guildId, version: 1, trigger: definition.trigger, allow: definition.allow }, undefined, rule.id);
+    store.rules.insertRule(rule);
+    store.log.audit(actor, "rule.approve", { guildId, version: 1, trigger: definition.trigger, allow: definition.allow }, undefined, rule.id);
     return rule;
   }
 
@@ -164,18 +164,18 @@ export class RuleAdmin {
       if (missing.length > 0) throw new AdminDenied(`許す操作に必要な権限をあなたが持っていません: ${permissionList(missing)}`);
       const clash = this.#commandClash(guildId, userId, rule.trigger, rule.id);
       if (clash.length > 0) throw new AdminDenied(`${clash[0]}。そちらを止めるか、コマンド名を変えてください`);
-      this.deps.store.setRuleEnabled(rule.id, true, null);
-      this.deps.store.audit(actor, "rule.enable", { guildId }, undefined, rule.id);
+      this.deps.store.rules.setRuleEnabled(rule.id, true, null);
+      this.deps.store.log.audit(actor, "rule.enable", { guildId }, undefined, rule.id);
     } else {
       if (rule.ownerId !== userId && !this.#mayDisableOthers(guildId, userId, rule)) {
         throw new AdminDenied("他の人のルールを止めるには、サーバー管理の権限と、そのルールが使う権限がすべて必要です");
       }
       const reason = rule.ownerId === userId ? null : `<@${userId}> が止めました`;
-      this.deps.store.setRuleEnabled(rule.id, false, reason);
-      this.deps.store.audit(actor, "rule.disable", { guildId, owner: rule.ownerId }, undefined, rule.id);
+      this.deps.store.rules.setRuleEnabled(rule.id, false, reason);
+      this.deps.store.log.audit(actor, "rule.disable", { guildId, owner: rule.ownerId }, undefined, rule.id);
     }
     this.deps.onChange?.(guildId);
-    return this.deps.store.getRule(rule.id)!;
+    return this.deps.store.rules.getRule(rule.id)!;
   }
 
   /** Who sees a command's replies; a setting its owner changes from the panel without a new version. */
@@ -184,16 +184,16 @@ export class RuleAdmin {
     if (rule.ownerId !== userId) throw new AdminDenied("返事を見せる相手を変えられるのは作成者だけです");
     if (!rule.trigger.command) throw new AdminDenied("このルールはコマンドではありません");
     if (!VISIBILITIES.includes(visibility)) throw new AdminDenied("選べない値です");
-    this.deps.store.updateRuleSettings(rule.id, { ...rule, trigger: { ...rule.trigger, command: { ...rule.trigger.command, visibility } } });
-    this.deps.store.audit({ kind: "user", userId, via: "panel" }, "rule.visibility", { guildId, visibility }, undefined, rule.id);
-    return this.deps.store.getRule(rule.id)!;
+    this.deps.store.rules.updateRuleSettings(rule.id, { ...rule, trigger: { ...rule.trigger, command: { ...rule.trigger.command, visibility } } });
+    this.deps.store.log.audit({ kind: "user", userId, via: "panel" }, "rule.visibility", { guildId, visibility }, undefined, rule.id);
+    return this.deps.store.rules.getRule(rule.id)!;
   }
 
   remove(guildId: string, userId: string, ruleId: string): void {
     const rule = this.#rule(guildId, ruleId);
     if (rule.ownerId !== userId) throw new AdminDenied("ルールを削除できるのは作成者だけです");
-    this.deps.store.deleteRule(rule.id);
-    this.deps.store.audit({ kind: "user", userId, via: "panel" }, "rule.delete", { guildId, name: rule.name, version: rule.version }, undefined, rule.id);
+    this.deps.store.rules.deleteRule(rule.id);
+    this.deps.store.log.audit({ kind: "user", userId, via: "panel" }, "rule.delete", { guildId, name: rule.name, version: rule.version }, undefined, rule.id);
     this.deps.onChange?.(guildId);
   }
 
@@ -205,21 +205,21 @@ export class RuleAdmin {
   halt(guildId: string, userId: string): void {
     if (!this.canHalt(guildId, userId)) throw new AdminDenied("全ルールを止めるにはサーバー管理の権限が必要です");
     const halt: Halt = { by: userId, at: new Date(this.deps.now()).toISOString() };
-    this.deps.store.setMeta(haltKey(guildId), JSON.stringify(halt));
-    this.deps.store.audit({ kind: "user", userId, via: "panel" }, "rules.halt", { guildId });
+    this.deps.store.meta.setMeta(haltKey(guildId), JSON.stringify(halt));
+    this.deps.store.log.audit({ kind: "user", userId, via: "panel" }, "rules.halt", { guildId });
   }
 
   resume(guildId: string, userId: string): void {
     if (!this.canHalt(guildId, userId)) throw new AdminDenied("ルールを再開するにはサーバー管理の権限が必要です");
-    this.deps.store.deleteMeta(haltKey(guildId));
-    this.deps.store.audit({ kind: "user", userId, via: "panel" }, "rules.resume", { guildId });
+    this.deps.store.meta.deleteMeta(haltKey(guildId));
+    this.deps.store.log.audit({ kind: "user", userId, via: "panel" }, "rules.resume", { guildId });
   }
 
   plans(guildId: string, userId: string, limit = 10): PlanRow[] {
-    return this.deps.store.recentPlans({ guildId, ...(this.canSeeAll(guildId, userId) ? {} : { userId }), limit });
+    return this.deps.store.plans.recentPlans({ guildId, ...(this.canSeeAll(guildId, userId) ? {} : { userId }), limit });
   }
 
   audit(guildId: string, userId: string, limit = 15): AuditEntry[] {
-    return this.deps.store.auditEntries({ guildId, ...(this.canSeeAll(guildId, userId) ? {} : { userId }), limit });
+    return this.deps.store.log.auditEntries({ guildId, ...(this.canSeeAll(guildId, userId) ? {} : { userId }), limit });
   }
 }
