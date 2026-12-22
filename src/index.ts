@@ -188,7 +188,7 @@ const conversations = new Conversations({
   selfId: () => selfId,
   botName: () => botName,
   now: () => Date.now(),
-  webSearch: process.env.WEB_SEARCH !== "off",
+  webSearch: config.webSearch,
   fetchBefore: (channelId, beforeId, limit) => client.api.channels.getMessages(channelId, { before: beforeId, limit }),
   sendReply: async (channelId, replyToId, content, files) => {
     await client.api.channels.createMessage(channelId, {

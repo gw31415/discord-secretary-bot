@@ -8,6 +8,7 @@ export interface Config {
   /** 32-byte key that wraps every per-key DEK. */
   masterKey: Buffer;
   dbPath: string;
+  webSearch: boolean;
   /** wasm-compiler's socket; unset when there is none, and then nothing is built from source. */
   compilerSocket?: string;
   /** A RustXNG instance for the web tool, offered only to `users`. */
@@ -31,6 +32,7 @@ export function loadConfig(): Config {
     allowedGuildIds: new Set((process.env.DISCORD_GUILD_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean)),
     masterKey,
     dbPath: process.env.DB_PATH ?? "data/bot.db",
+    webSearch: process.env.WEB_SEARCH !== "off",
     ...compilerSocket(),
     ...rustxng(),
   };
