@@ -25,8 +25,8 @@ function setup(opts: { judge?: { addressed: boolean; confidence: number }; respo
   const store = new Store(":memory:", randomBytes(32));
   for (const user of ["1", "2"]) {
     store.setApiKey(user, "anthropic", `sk-ant-key-for-${user}`);
-    store.setModel(user, "response", { provider: "anthropic", model: "claude-sonnet-4-5" });
-    store.setModel(user, "judge", { provider: "anthropic", model: "claude-haiku-4-5" });
+    store.setModel(user, "response", { provider: "anthropic", model: "claude-sonnet-5-6" });
+    store.setModel(user, "judge", { provider: "anthropic", model: "claude-haiku-5-5" });
   }
   let now = 1_000_000;
   const replies: string[] = [];

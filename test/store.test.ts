@@ -38,12 +38,12 @@ test("setup needs a key and the language model; the judge model is optional", ()
   assert.equal(setupStatus(store, "u1").complete, false);
   store.setApiKey("u1", "anthropic", "sk-ant-abcdefgh1234");
   assert.deepEqual(setupStatus(store, "u1").missing, ["言語モデル"]);
-  store.setModel("u1", "response", { provider: "anthropic", model: "claude-sonnet-4-5" });
+  store.setModel("u1", "response", { provider: "anthropic", model: "claude-sonnet-5-6" });
   assert.equal(setupStatus(store, "u1").complete, true);
-  assert.deepEqual(judgeRef(store.getSettings("u1")), { provider: "anthropic", model: "claude-sonnet-4-5" }, "the language model judges");
-  store.setModel("u1", "judge", { provider: "anthropic", model: "claude-haiku-4-5" });
+  assert.deepEqual(judgeRef(store.getSettings("u1")), { provider: "anthropic", model: "claude-sonnet-5-6" }, "the language model judges");
+  store.setModel("u1", "judge", { provider: "anthropic", model: "claude-haiku-5-5" });
   assert.equal(setupStatus(store, "u1").complete, true);
-  assert.equal(judgeRef(store.getSettings("u1"))!.model, "claude-haiku-4-5");
+  assert.equal(judgeRef(store.getSettings("u1"))!.model, "claude-haiku-5-5");
   store.deleteApiKey("u1", "anthropic");
   assert.equal(setupStatus(store, "u1").complete, false, "models without their provider's key do not count");
 });
@@ -120,8 +120,8 @@ test("custom ids parse into panel actions and reject unknown models", () => {
   assert.deepEqual(parseCustomId("llm:key:anthropic"), { kind: "openKeyModal", provider: "anthropic" });
   assert.deepEqual(parseCustomId("llm:read:scope", ["always"]), { kind: "selectReadScope", scope: "always" });
   assert.equal(parseCustomId("llm:read:scope", ["everything"]), null);
-  assert.deepEqual(parseCustomId("llm:model:judge:anthropic:0", ["anthropic/claude-haiku-4-5"]), {
-    kind: "selectModel", role: "judge", provider: "anthropic", model: "claude-haiku-4-5",
+  assert.deepEqual(parseCustomId("llm:model:judge:anthropic:0", ["anthropic/claude-haiku-5-5"]), {
+    kind: "selectModel", role: "judge", provider: "anthropic", model: "claude-haiku-5-5",
   });
   assert.equal(parseCustomId("llm:model:judge", ["anthropic/not-a-model"]), null);
   assert.equal(parseCustomId("llm:model:judge:typesafe:0", ["typesafe/jev-latest"])?.kind, "selectModel");
@@ -149,7 +149,7 @@ test("custom ids parse into panel actions and reject unknown models", () => {
   // The code model is optional: one select across providers, led by "leave it to the response model".
   assert.deepEqual(parseCustomId("llm:model:code:all:0", ["none"]), { kind: "clearModel", role: "code" });
   assert.equal(parseCustomId("llm:model:code:all:0", ["typesafe/jev-latest"]), null);
-  assert.equal(parseCustomId("llm:model:code:all:0", ["zai/glm-5.2"])?.kind, "selectModel");
+  assert.equal(parseCustomId("llm:model:code:all:0", ["zai/glm-5.4"])?.kind, "selectModel");
   // The reaction model is optional too, and takes a classifier.
   assert.deepEqual(parseCustomId("llm:model:reaction:all:0", ["none"]), { kind: "clearModel", role: "reaction" });
   // The judge model may be left to the language model; the language model may not.
@@ -245,7 +245,7 @@ test("OpenRouter models are typed in, and the one chosen is shown in its role's 
 test("the settings panel moves between its pages with buttons, each well within Discord's limits", () => {
   const store = new Store(":memory:", master);
   for (const [p, k] of [["anthropic", "sk-ant-abcdefgh1234"], ["typesafe", "ts-abcdefgh5678"], ["zai", "glm-abcdefgh9012"], ["tavily", "tvly-abcdefgh3456"], ["openai", "sk-proj-abcdefgh7890"], ["openrouter", "sk-or-abcdefgh1357"]] as const) store.setApiKey("u1", p, k);
-  store.setModel("u1", "response", { provider: "anthropic", model: "claude-sonnet-4-5" });
+  store.setModel("u1", "response", { provider: "anthropic", model: "claude-sonnet-5-6" });
   const count = (node: unknown): number => Array.isArray(node) ? node.reduce((n, c) => n + count(c), 0) : node && typeof node === "object" ? (typeof (node as { type?: unknown }).type === "number" ? 1 : 0) + count((node as { components?: unknown }).components) : 0;
   const home = JSON.stringify(renderPanel(store, "u1"));
   assert.match(home, /llm:page:keys/);

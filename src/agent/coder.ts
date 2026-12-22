@@ -171,7 +171,7 @@ export function llmCoder(model: Model<Api>, apiKey: string): Coder {
         initialState: {
           systemPrompt: systemPrompt(kind) + (env.tools?.some((t) => t.name === "rule_runs") ? RULE_DEBUG : "") + (env.canvas ? CANVAS : ""),
           model,
-          tools: [tryCode, submitCode, ...(env.tools ?? [])], thinkingLevel: lightestThinking(model) ?? "off" },
+          tools: [tryCode, submitCode, ...(env.tools ?? [])], thinkingLevel: model.provider === "anthropic" && model.id === "claude-opus-5-6" ? "high" : lightestThinking(model) ?? "off" },
         getApiKey: () => apiKey,
         toolExecution: "sequential",
         streamFn: (m, context, options) =>
