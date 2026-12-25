@@ -201,20 +201,16 @@ function toRule(row: RuleDbRow): Rule {
 const BYTECODE_TOUCH_INTERVAL_MS = 24 * 60 * 60_000;
 const MAX_TOUCHED_BYTECODE = 1024;
 
-export class Store {
+class Connection {
   readonly db: Database.Database;
-  readonly #masterKey: Buffer;
   // Preparing costs about ten times a run; the SQL of each call site is fixed, so the map stays small.
   readonly #statements = new Map<string, Database.Statement>();
-  /** When this process last wrote each program's used_at. */
-  readonly #bytecodeTouched = new Map<string, number>();
 
-  constructor(path: string, masterKey: Buffer) {
+  constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new Database(path);
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");
-    this.#masterKey = masterKey;
     this.#migrate();
     this.#ensureColumn("user_settings", "read_scope", "TEXT");
     this.#ensureColumn("user_settings", "addressee_provider", "TEXT");
@@ -245,39 +241,63 @@ export class Store {
     }
   }
 
-  #stmt(sql: string): Database.Statement {
+  readonly stmt = (sql: string): Database.Statement => {
     let statement = this.#statements.get(sql);
     if (!statement) {
       statement = this.db.prepare(sql);
       this.#statements.set(sql, statement);
     }
     return statement;
-  }
+  };
 
   /** Runs `f` as one transaction (nested calls join the outer one). */
   transaction<T>(f: () => T): T {
     return this.db.transaction(f)();
   }
 
+  close(): void {
+    this.#statements.clear();
+    this.db.close();
+  }
+}
+
+abstract class SqlStore {
+  protected readonly db: Database.Database;
+  protected readonly stmt: Connection["stmt"];
+
+  constructor(connection: Connection) {
+    this.db = connection.db;
+    this.stmt = connection.stmt;
+  }
+}
+
+class MetaStore extends SqlStore {
   getMeta(key: string): string | undefined {
-    const row = this.#stmt("SELECT value FROM meta WHERE key = ?").get(key) as { value: string } | undefined;
+    const row = this.stmt("SELECT value FROM meta WHERE key = ?").get(key) as { value: string } | undefined;
     return row?.value;
   }
 
   setMeta(key: string, value: string): void {
-    this.#stmt("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    this.stmt("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(key, value);
   }
 
   deleteMeta(key: string): void {
-    this.#stmt("DELETE FROM meta WHERE key = ?").run(key);
+    this.stmt("DELETE FROM meta WHERE key = ?").run(key);
   }
+}
 
-  // --- API keys -----------------------------------------------------------
+export class SettingsStore extends SqlStore {
+  readonly #masterKey: Buffer;
+
+  constructor(connection: Connection, masterKey: Buffer) {
+    super(connection);
+    this.#masterKey = masterKey;
+  }
 
   setApiKey(userId: string, provider: KeyProviderId, apiKey: string): void {
     const sealed = seal(this.#masterKey, apiKey, `${userId}:${provider}`);
-    this.#stmt(
+    this.stmt(
       `INSERT INTO api_keys (user_id, provider, ciphertext, wrapped_dek, last4, created_at)
        VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id, provider) DO UPDATE SET
@@ -288,11 +308,11 @@ export class Store {
   }
 
   deleteApiKey(userId: string, provider: KeyProviderId): boolean {
-    return this.#stmt("DELETE FROM api_keys WHERE user_id = ? AND provider = ?").run(userId, provider).changes > 0;
+    return this.stmt("DELETE FROM api_keys WHERE user_id = ? AND provider = ?").run(userId, provider).changes > 0;
   }
 
   getApiKey(userId: string, provider: KeyProviderId): string | undefined {
-    const row = this.#stmt("SELECT ciphertext, wrapped_dek FROM api_keys WHERE user_id = ? AND provider = ?")
+    const row = this.stmt("SELECT ciphertext, wrapped_dek FROM api_keys WHERE user_id = ? AND provider = ?")
       .get(userId, provider) as { ciphertext: Buffer; wrapped_dek: Buffer } | undefined;
     if (!row) return undefined;
     return open(this.#masterKey, { ciphertext: row.ciphertext, wrappedDek: row.wrapped_dek }, `${userId}:${provider}`);
@@ -300,7 +320,7 @@ export class Store {
 
   // Rows of providers the bot no longer supports stay in the table but are ignored.
   listKeys(userId: string): KeySummary[] {
-    const rows = this.#stmt("SELECT provider, last4 FROM api_keys WHERE user_id = ? ORDER BY provider")
+    const rows = this.stmt("SELECT provider, last4 FROM api_keys WHERE user_id = ? ORDER BY provider")
       .all(userId) as { provider: string; last4: string }[];
     return rows.filter((r): r is KeySummary => isKeyProviderId(r.provider));
   }
@@ -343,11 +363,11 @@ export class Store {
       .prepare(`UPDATE user_settings SET ${providerCol} = ?, ${modelCol} = ? WHERE user_id = ?`)
       .run(ref?.provider ?? null, ref?.model ?? null, userId);
   }
+}
 
-  // --- Audit log (append only) --------------------------------------------
-
+class AuditLog extends SqlStore {
   audit(actor: AuditActor, action: string, detail: Record<string, unknown> = {}, planId?: string, ruleId?: string): void {
-    this.#stmt("INSERT INTO audit_log (at, actor_json, action, plan_id, rule_id, detail_json) VALUES (?, ?, ?, ?, ?, ?)")
+    this.stmt("INSERT INTO audit_log (at, actor_json, action, plan_id, rule_id, detail_json) VALUES (?, ?, ?, ?, ?, ?)")
       .run(new Date().toISOString(), JSON.stringify(actor), action, planId ?? null, ruleId ?? null, JSON.stringify(detail));
   }
 
@@ -359,9 +379,9 @@ export class Store {
   auditEntries(options: { guildId: string; userId?: string; limit: number }): AuditEntry[] {
     const rows = (
       options.userId
-        ? this.#stmt("SELECT * FROM audit_log WHERE json_extract(actor_json, '$.userId') = ? ORDER BY id DESC LIMIT ?")
+        ? this.stmt("SELECT * FROM audit_log WHERE json_extract(actor_json, '$.userId') = ? ORDER BY id DESC LIMIT ?")
             .all(options.userId, options.limit)
-        : this.#stmt(
+        : this.stmt(
             `SELECT * FROM audit_log
              WHERE plan_id IN (SELECT id FROM plans WHERE guild_id = ?)
                 OR rule_id IN (SELECT id FROM rules WHERE guild_id = ?)
@@ -380,14 +400,14 @@ export class Store {
       detail: JSON.parse(r.detail_json) as Record<string, unknown>,
     }));
   }
+}
 
-  // --- Plans --------------------------------------------------------------
-
+class PlanStore extends SqlStore {
   /** A rule's plan starts approved: its owner approved the rule. */
   insertPlan(plan: Plan, status: "pending_approval" | "approved" = "pending_approval"): void {
     const now = new Date().toISOString();
     this.db.transaction(() => {
-      this.#stmt(
+      this.stmt(
         `INSERT INTO plans (id, guild_id, actor_json, plan_json, hash, risk, status, created_at, expires_at, updated_at, approved_by, approved_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
@@ -395,7 +415,7 @@ export class Store {
           plan.id, plan.guildId, JSON.stringify(plan.actor), JSON.stringify(plan), plan.hash, plan.risk, status, plan.createdAt, plan.expiresAt, now,
           status === "approved" ? plan.actor.userId : null, status === "approved" ? now : null,
         );
-      const step = this.#stmt(
+      const step = this.stmt(
         "INSERT INTO plan_steps (plan_id, step_id, position, state, updated_at) VALUES (?, ?, ?, 'pending', ?)",
       );
       plan.steps.forEach((s, i) => step.run(plan.id, s.id, i, now));
@@ -404,13 +424,13 @@ export class Store {
 
   /** Swaps in a changed version of a plan that still waits for approval; false once it does not. */
   replacePendingPlan(plan: Plan): boolean {
-    const result = this.#stmt("UPDATE plans SET plan_json = ?, hash = ?, risk = ?, updated_at = ? WHERE id = ? AND status = 'pending_approval'")
+    const result = this.stmt("UPDATE plans SET plan_json = ?, hash = ?, risk = ?, updated_at = ? WHERE id = ? AND status = 'pending_approval'")
       .run(JSON.stringify(plan), plan.hash, plan.risk, new Date().toISOString(), plan.id);
     return result.changes === 1;
   }
 
   getPlan(id: string): PlanRow | undefined {
-    const row = this.#stmt("SELECT * FROM plans WHERE id = ?").get(id) as
+    const row = this.stmt("SELECT * FROM plans WHERE id = ?").get(id) as
       | { plan_json: string; status: PlanStatus; channel_id: string | null; message_id: string | null; reason: string | null; approved_by: string | null }
       | undefined;
     if (!row) return undefined;
@@ -425,14 +445,14 @@ export class Store {
   }
 
   setPlanMessage(id: string, channelId: string, messageId: string): void {
-    this.#stmt("UPDATE plans SET channel_id = ?, message_id = ? WHERE id = ?").run(channelId, messageId, id);
+    this.stmt("UPDATE plans SET channel_id = ?, message_id = ? WHERE id = ?").run(channelId, messageId, id);
   }
 
   /** Moves a plan between states only from the expected one, so two clicks cannot both run it. */
   transitionPlan(id: string, from: PlanStatus[], to: PlanStatus, extra: { reason?: string | null; approvedBy?: string } = {}): boolean {
     const now = new Date().toISOString();
     const placeholders = from.map(() => "?").join(", ");
-    const result = this.#stmt(
+    const result = this.stmt(
       `UPDATE plans SET status = ?, updated_at = ?,
          reason = CASE WHEN ? THEN ? ELSE reason END,
          approved_by = COALESCE(?, approved_by),
@@ -447,27 +467,27 @@ export class Store {
   recentPlans(options: { guildId: string; userId?: string; limit: number }): Array<PlanRow & { updatedAt: string }> {
     const rows = (
       options.userId
-        ? this.#stmt("SELECT id, updated_at FROM plans WHERE guild_id = ? AND json_extract(actor_json, '$.userId') = ? ORDER BY created_at DESC LIMIT ?")
+        ? this.stmt("SELECT id, updated_at FROM plans WHERE guild_id = ? AND json_extract(actor_json, '$.userId') = ? ORDER BY created_at DESC LIMIT ?")
             .all(options.guildId, options.userId, options.limit)
-        : this.#stmt("SELECT id, updated_at FROM plans WHERE guild_id = ? ORDER BY created_at DESC LIMIT ?").all(options.guildId, options.limit)
+        : this.stmt("SELECT id, updated_at FROM plans WHERE guild_id = ? ORDER BY created_at DESC LIMIT ?").all(options.guildId, options.limit)
     ) as { id: string; updated_at: string }[];
     return rows.map((r) => ({ ...this.getPlan(r.id)!, updatedAt: r.updated_at }));
   }
 
   /** Pending plans whose approval window has passed. */
   expiredPlans(now: Date): PlanRow[] {
-    const ids = this.#stmt("SELECT id FROM plans WHERE status = 'pending_approval' AND expires_at <= ?")
+    const ids = this.stmt("SELECT id FROM plans WHERE status = 'pending_approval' AND expires_at <= ?")
       .all(now.toISOString()) as { id: string }[];
     return ids.map((r) => this.getPlan(r.id)!);
   }
 
   /** Plans that were executing when the process stopped; their in-flight step has an unknown outcome. */
   interruptedPlans(): string[] {
-    return (this.#stmt("SELECT id FROM plans WHERE status IN ('executing', 'approved')").all() as { id: string }[]).map((r) => r.id);
+    return (this.stmt("SELECT id FROM plans WHERE status IN ('executing', 'approved')").all() as { id: string }[]).map((r) => r.id);
   }
 
   getSteps(planId: string): StepRow[] {
-    const rows = this.#stmt("SELECT * FROM plan_steps WHERE plan_id = ? ORDER BY position")
+    const rows = this.stmt("SELECT * FROM plan_steps WHERE plan_id = ? ORDER BY position")
       .all(planId) as { step_id: string; state: StepState; attempt: number; request_json: string | null; response_json: string | null; result_id: string | null; error: string | null }[];
     return rows.map((r) => ({
       stepId: r.step_id,
@@ -482,42 +502,42 @@ export class Store {
 
   /** Recorded before the request is sent, so a crash leaves evidence that it may have happened. */
   markStepInFlight(planId: string, stepId: string, request: unknown): void {
-    this.#stmt("UPDATE plan_steps SET state = 'in_flight', attempt = attempt + 1, request_json = ?, error = NULL, updated_at = ? WHERE plan_id = ? AND step_id = ?")
+    this.stmt("UPDATE plan_steps SET state = 'in_flight', attempt = attempt + 1, request_json = ?, error = NULL, updated_at = ? WHERE plan_id = ? AND step_id = ?")
       .run(JSON.stringify(request), new Date().toISOString(), planId, stepId);
   }
 
   finishStep(planId: string, stepId: string, outcome: { state: "done"; response: unknown; resultId: string | null } | { state: "failed" | "skipped"; error: string }): void {
     const now = new Date().toISOString();
     if (outcome.state === "done") {
-      this.#stmt("UPDATE plan_steps SET state = 'done', response_json = ?, result_id = ?, error = NULL, updated_at = ? WHERE plan_id = ? AND step_id = ?")
+      this.stmt("UPDATE plan_steps SET state = 'done', response_json = ?, result_id = ?, error = NULL, updated_at = ? WHERE plan_id = ? AND step_id = ?")
         .run(JSON.stringify(outcome.response ?? null), outcome.resultId, now, planId, stepId);
     } else {
-      this.#stmt("UPDATE plan_steps SET state = ?, error = ?, updated_at = ? WHERE plan_id = ? AND step_id = ?")
+      this.stmt("UPDATE plan_steps SET state = ?, error = ?, updated_at = ? WHERE plan_id = ? AND step_id = ?")
         .run(outcome.state, outcome.error, now, planId, stepId);
     }
   }
 
   saveSnapshot(planId: string, stepId: string, resource: string, data: unknown): void {
-    this.#stmt("INSERT INTO snapshots (plan_id, step_id, resource, data_json, taken_at) VALUES (?, ?, ?, ?, ?)")
+    this.stmt("INSERT INTO snapshots (plan_id, step_id, resource, data_json, taken_at) VALUES (?, ?, ?, ?, ?)")
       .run(planId, stepId, resource, data === null ? null : JSON.stringify(data), new Date().toISOString());
   }
 
   /** The latest snapshot taken for a step (the one right before its last attempt). */
   getSnapshot(planId: string, stepId: string): { resource: string; data: Record<string, unknown> | null } | undefined {
-    const row = this.#stmt("SELECT resource, data_json FROM snapshots WHERE plan_id = ? AND step_id = ? ORDER BY id DESC LIMIT 1")
+    const row = this.stmt("SELECT resource, data_json FROM snapshots WHERE plan_id = ? AND step_id = ? ORDER BY id DESC LIMIT 1")
       .get(planId, stepId) as { resource: string; data_json: string | null } | undefined;
     if (!row) return undefined;
     return { resource: row.resource, data: row.data_json ? (JSON.parse(row.data_json) as Record<string, unknown>) : null };
   }
 
   deleteSnapshotsBefore(cutoff: Date): void {
-    this.#stmt("DELETE FROM snapshots WHERE taken_at < ?").run(cutoff.toISOString());
+    this.stmt("DELETE FROM snapshots WHERE taken_at < ?").run(cutoff.toISOString());
   }
+}
 
-  // --- Rules --------------------------------------------------------------
-
+class RuleStore extends SqlStore {
   insertRule(rule: Rule): void {
-    this.#stmt(
+    this.stmt(
       `INSERT INTO rules (id, guild_id, owner_id, name, rule_json, version, enabled, consecutive_failures, disabled_reason, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
@@ -526,25 +546,25 @@ export class Store {
 
   /** A new approved version replaces the definition and starts it fresh. */
   updateRuleDefinition(id: string, definition: RuleDefinition, version: number): void {
-    this.#stmt("UPDATE rules SET name = ?, rule_json = ?, version = ?, enabled = 1, consecutive_failures = 0, disabled_reason = NULL, updated_at = ? WHERE id = ?")
+    this.stmt("UPDATE rules SET name = ?, rule_json = ?, version = ?, enabled = 1, consecutive_failures = 0, disabled_reason = NULL, updated_at = ? WHERE id = ?")
       .run(definition.name, JSON.stringify(definitionOf(definition)), version, new Date().toISOString(), id);
   }
 
   /** Changes a setting of a rule (not its code or allow list), keeping its version and whether it is on. */
   updateRuleSettings(id: string, definition: RuleDefinition): void {
-    this.#stmt("UPDATE rules SET rule_json = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(definitionOf(definition)), new Date().toISOString(), id);
+    this.stmt("UPDATE rules SET rule_json = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(definitionOf(definition)), new Date().toISOString(), id);
   }
 
   getRule(id: string): Rule | undefined {
-    const row = this.#stmt("SELECT * FROM rules WHERE id = ?").get(id) as RuleDbRow | undefined;
+    const row = this.stmt("SELECT * FROM rules WHERE id = ?").get(id) as RuleDbRow | undefined;
     return row && toRule(row);
   }
 
   listRules(guildId: string, ownerId?: string): Rule[] {
     const rows = (
       ownerId
-        ? this.#stmt("SELECT * FROM rules WHERE guild_id = ? AND owner_id = ? ORDER BY created_at").all(guildId, ownerId)
-        : this.#stmt("SELECT * FROM rules WHERE guild_id = ? ORDER BY created_at").all(guildId)
+        ? this.stmt("SELECT * FROM rules WHERE guild_id = ? AND owner_id = ? ORDER BY created_at").all(guildId, ownerId)
+        : this.stmt("SELECT * FROM rules WHERE guild_id = ? ORDER BY created_at").all(guildId)
     ) as RuleDbRow[];
     return rows.map(toRule);
   }
@@ -552,7 +572,7 @@ export class Store {
   /** The enabled rules that fire on `event`, oldest first: the rules whose triggerEvents include it. */
   enabledRules(guildId: string, event: string): Rule[] {
     // Filtered in SQL so an event no rule wants parses no rule_json.
-    const rows = this.#stmt(
+    const rows = this.stmt(
       `SELECT * FROM rules
        WHERE guild_id = @guildId AND enabled = 1
          AND (json_extract(rule_json, '$.trigger.event') = @event
@@ -564,45 +584,68 @@ export class Store {
   }
 
   setRuleEnabled(id: string, enabled: boolean, reason: string | null): void {
-    this.#stmt("UPDATE rules SET enabled = ?, disabled_reason = ?, consecutive_failures = CASE WHEN ? THEN 0 ELSE consecutive_failures END, updated_at = ? WHERE id = ?")
+    this.stmt("UPDATE rules SET enabled = ?, disabled_reason = ?, consecutive_failures = CASE WHEN ? THEN 0 ELSE consecutive_failures END, updated_at = ? WHERE id = ?")
       .run(enabled ? 1 : 0, enabled ? null : reason, enabled ? 1 : 0, new Date().toISOString(), id);
   }
 
   /** Counts a failed run; returns the count in a row. A success resets it. */
   recordRuleResult(id: string, failed: boolean): number {
-    const row = this.#stmt("UPDATE rules SET consecutive_failures = CASE WHEN ? THEN consecutive_failures + 1 ELSE 0 END WHERE id = ? RETURNING consecutive_failures AS n")
+    const row = this.stmt("UPDATE rules SET consecutive_failures = CASE WHEN ? THEN consecutive_failures + 1 ELSE 0 END WHERE id = ? RETURNING consecutive_failures AS n")
       .get(failed ? 1 : 0, id) as { n: number } | undefined;
     return row?.n ?? 0;
   }
 
   /** What the rule's code saved with setState on its last successful run; null when none. */
   getRuleState(id: string): unknown {
-    const row = this.#stmt("SELECT state_json FROM rules WHERE id = ?").get(id) as { state_json: string | null } | undefined;
+    const row = this.stmt("SELECT state_json FROM rules WHERE id = ?").get(id) as { state_json: string | null } | undefined;
     return row?.state_json ? JSON.parse(row.state_json) : null;
   }
 
   /** Null clears it. */
   setRuleState(id: string, state: unknown): void {
-    this.#stmt("UPDATE rules SET state_json = ? WHERE id = ?").run(state === null || state === undefined ? null : JSON.stringify(state), id);
+    this.stmt("UPDATE rules SET state_json = ? WHERE id = ?").run(state === null || state === undefined ? null : JSON.stringify(state), id);
   }
 
-  // --- Rule timers (later()) ------------------------------------------------
+  deleteRule(id: string): void {
+    this.stmt("DELETE FROM rule_timers WHERE rule_id = ?").run(id);
+    this.stmt("DELETE FROM rules WHERE id = ?").run(id);
+  }
 
+  /** The code of every enabled JS rule, in any server. */
+  enabledRuleCode(): string[] {
+    const rows = this.stmt("SELECT DISTINCT json_extract(rule_json, '$.program.code') AS code FROM rules WHERE enabled = 1 AND json_extract(rule_json, '$.program.kind') = 'js'").all() as Array<{ code: string | null }>;
+    return rows.map((r) => r.code ?? "").filter((c) => c.trim());
+  }
+
+  /** Builds that enabled rules run, in any server. */
+  wasmInUse(): string[] {
+    const rows = this.stmt("SELECT DISTINCT json_extract(rule_json, '$.program.sha256') AS sha FROM rules WHERE enabled = 1 AND json_extract(rule_json, '$.program.kind') = 'wasm'").all() as Array<{ sha: string }>;
+    return rows.map((r) => r.sha);
+  }
+
+  /** Rules in any server that run these bytes. */
+  rulesUsingWasm(sha256: string): Rule[] {
+    const rows = this.stmt("SELECT * FROM rules WHERE json_extract(rule_json, '$.program.kind') = 'wasm' AND json_extract(rule_json, '$.program.sha256') = ? ORDER BY created_at").all(sha256) as RuleDbRow[];
+    return rows.map(toRule);
+  }
+}
+
+class TimerStore extends SqlStore {
   /** Keeps a run's later() requests; `actorId` null means the rule's owner. Returns their ids. */
   addRuleTimers(ruleId: string, guildId: string, actorId: string | null, timers: { dueAt: number; chain: number }[]): number[] {
-    const insert = this.#stmt("INSERT INTO rule_timers (rule_id, guild_id, actor_id, due_at, chain, created_at) VALUES (?, ?, ?, ?, ?, ?)");
+    const insert = this.stmt("INSERT INTO rule_timers (rule_id, guild_id, actor_id, due_at, chain, created_at) VALUES (?, ?, ?, ?, ?, ?)");
     const at = new Date().toISOString();
     return this.db.transaction(() => timers.map((t) => Number(insert.run(ruleId, guildId, actorId, t.dueAt, t.chain, at).lastInsertRowid)))();
   }
 
   /** The message a command's reply became, for the TIMER runs its run asked for. */
   setRuleTimersMessage(ids: number[], channelId: string, messageId: string): void {
-    const update = this.#stmt("UPDATE rule_timers SET channel_id = ?, message_id = ? WHERE id = ?");
+    const update = this.stmt("UPDATE rule_timers SET channel_id = ?, message_id = ? WHERE id = ?");
     this.db.transaction(() => ids.forEach((id) => update.run(channelId, messageId, id)))();
   }
 
   countRuleTimers(ruleId: string): number {
-    return (this.#stmt("SELECT count(*) AS n FROM rule_timers WHERE rule_id = ?").get(ruleId) as { n: number }).n;
+    return (this.stmt("SELECT count(*) AS n FROM rule_timers WHERE rule_id = ?").get(ruleId) as { n: number }).n;
   }
 
   /** When the earliest timer of these servers is due; null when they have none. */
@@ -615,9 +658,9 @@ export class Store {
   /** Removes and returns the server's timers that are due, oldest first; each is handed out once. */
   takeDueRuleTimers(guildId: string, now: number, limit = 100): RuleTimer[] {
     return this.db.transaction(() => {
-      const rows = this.#stmt("SELECT * FROM rule_timers WHERE guild_id = ? AND due_at <= ? ORDER BY due_at, id LIMIT ?")
+      const rows = this.stmt("SELECT * FROM rule_timers WHERE guild_id = ? AND due_at <= ? ORDER BY due_at, id LIMIT ?")
         .all(guildId, now, limit) as Array<{ id: number; rule_id: string; guild_id: string; actor_id: string | null; due_at: number; chain: number; channel_id: string | null; message_id: string | null; created_at: string }>;
-      const remove = this.#stmt("DELETE FROM rule_timers WHERE id = ?");
+      const remove = this.stmt("DELETE FROM rule_timers WHERE id = ?");
       for (const row of rows) remove.run(row.id);
       return rows.map((r) => ({
         id: r.id,
@@ -631,133 +674,23 @@ export class Store {
       }));
     })();
   }
+}
 
-  deleteRule(id: string): void {
-    this.#stmt("DELETE FROM rule_timers WHERE rule_id = ?").run(id);
-    this.#stmt("DELETE FROM rules WHERE id = ?").run(id);
-  }
-
-  // --- Compiled JavaScript -------------------------------------------------
-
-  getBytecode(key: string): Buffer | undefined {
-    const row = this.#stmt("SELECT data FROM js_bytecode WHERE key = ?").get(key) as { data: Buffer } | undefined;
-    if (row) this.touchBytecode(key);
-    return row?.data;
-  }
-
-  setBytecode(key: string, data: Buffer): void {
-    const now = new Date();
-    this.#stmt("INSERT OR REPLACE INTO js_bytecode (key, data, used_at) VALUES (?, ?, ?)").run(key, data, now.toISOString());
-    this.#noteTouched(key, now.getTime());
-  }
-
-  /** Marks a program as used. used_at only decides a 30-day expiry, so it is written at most once a day. */
-  touchBytecode(key: string): void {
-    const now = Date.now();
-    const last = this.#bytecodeTouched.get(key);
-    if (last !== undefined && now - last < BYTECODE_TOUCH_INTERVAL_MS) return;
-    this.#stmt("UPDATE js_bytecode SET used_at = ? WHERE key = ?").run(new Date(now).toISOString(), key);
-    this.#noteTouched(key, now);
-  }
-
-  #noteTouched(key: string, at: number): void {
-    this.#bytecodeTouched.delete(key);
-    this.#bytecodeTouched.set(key, at);
-    if (this.#bytecodeTouched.size > MAX_TOUCHED_BYTECODE) this.#bytecodeTouched.delete(this.#bytecodeTouched.keys().next().value!);
-  }
-
-  /** Programs no run has used since `cutoff` (old rule versions, earlier engine builds). */
-  deleteBytecodeBefore(cutoff: Date): void {
-    this.#stmt("DELETE FROM js_bytecode WHERE used_at < ?").run(cutoff.toISOString());
-  }
-
-  // --- Wasm modules ---------------------------------------------------------
-
-  /** Keeps an uploaded module; the same bytes from the same person just take the new name (and the sources, when given). */
-  saveWasmModule(ownerId: string, name: string, data: Buffer, info: ModuleInfo, source?: WasmSource): WasmModule {
-    const now = new Date().toISOString();
-    this.#stmt(
-      `INSERT INTO wasm_modules (owner_id, sha256, name, data, size, info_json, created_at, source_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (owner_id, sha256) DO UPDATE SET name = excluded.name, created_at = excluded.created_at, source_json = coalesce(excluded.source_json, source_json)`,
-    )
-      .run(ownerId, info.sha256, name, data, data.length, JSON.stringify(info), now, source ? JSON.stringify(source) : null);
-    return this.getWasmModule(ownerId, info.sha256)!;
-  }
-
-  /** One person's modules, newest first, without their bytes. */
-  listWasmModules(ownerId: string): WasmModule[] {
-    const rows = this.#stmt(`SELECT ${WASM_COLUMNS} FROM wasm_modules WHERE owner_id = ? ORDER BY created_at DESC`).all(ownerId) as WasmModuleRow[];
-    return rows.map(toWasmModule);
-  }
-
-  getWasmModule(ownerId: string, sha256: string): WasmModule | undefined {
-    const row = this.#stmt(`SELECT ${WASM_COLUMNS} FROM wasm_modules WHERE owner_id = ? AND sha256 = ?`).get(ownerId, sha256) as WasmModuleRow | undefined;
-    return row && toWasmModule(row);
-  }
-
-  /** Everyone who uploaded these bytes, oldest first. */
-  wasmUploaders(sha256: string): WasmModule[] {
-    const rows = this.#stmt(`SELECT ${WASM_COLUMNS} FROM wasm_modules WHERE sha256 = ? ORDER BY created_at`).all(sha256) as WasmModuleRow[];
-    return rows.map(toWasmModule);
-  }
-
-  /** Distinct uploaded builds whose sha256 starts with `prefix` (lowercase hex). */
-  wasmShasWithPrefix(prefix: string): string[] {
-    const rows = this.#stmt("SELECT DISTINCT sha256 FROM wasm_modules WHERE substr(sha256, 1, ?) = ? LIMIT 5").all(prefix.length, prefix) as Array<{ sha256: string }>;
-    return rows.map((r) => r.sha256);
-  }
-
-  /** The sources a build was compiled from, from whoever kept them. */
-  wasmSource(sha256: string): WasmSource | undefined {
-    const row = this.#stmt("SELECT source_json FROM wasm_modules WHERE sha256 = ? AND source_json IS NOT NULL LIMIT 1").get(sha256) as { source_json: string } | undefined;
-    return row ? (JSON.parse(row.source_json) as WasmSource) : undefined;
-  }
-
-  /** The bytes, whoever uploaded them. */
-  wasmBytes(sha256: string): Buffer | undefined {
-    return (this.#stmt("SELECT data FROM wasm_modules WHERE sha256 = ? LIMIT 1").get(sha256) as { data: Buffer } | undefined)?.data;
-  }
-
-  renameWasmModule(ownerId: string, sha256: string, name: string): void {
-    this.#stmt("UPDATE wasm_modules SET name = ? WHERE owner_id = ? AND sha256 = ?").run(name, ownerId, sha256);
-  }
-
-  deleteWasmModule(ownerId: string, sha256: string): void {
-    this.#stmt("DELETE FROM wasm_modules WHERE owner_id = ? AND sha256 = ?").run(ownerId, sha256);
-  }
-
-  /** The code of every enabled JS rule, in any server. */
-  enabledRuleCode(): string[] {
-    const rows = this.#stmt("SELECT DISTINCT json_extract(rule_json, '$.program.code') AS code FROM rules WHERE enabled = 1 AND json_extract(rule_json, '$.program.kind') = 'js'").all() as Array<{ code: string | null }>;
-    return rows.map((r) => r.code ?? "").filter((c) => c.trim());
-  }
-
-  /** Builds that enabled rules run, in any server. */
-  wasmInUse(): string[] {
-    const rows = this.#stmt("SELECT DISTINCT json_extract(rule_json, '$.program.sha256') AS sha FROM rules WHERE enabled = 1 AND json_extract(rule_json, '$.program.kind') = 'wasm'").all() as Array<{ sha: string }>;
-    return rows.map((r) => r.sha);
-  }
-
-  /** Rules in any server that run these bytes. */
-  rulesUsingWasm(sha256: string): Rule[] {
-    const rows = this.#stmt("SELECT * FROM rules WHERE json_extract(rule_json, '$.program.kind') = 'wasm' AND json_extract(rule_json, '$.program.sha256') = ? ORDER BY created_at").all(sha256) as RuleDbRow[];
-    return rows.map(toRule);
-  }
-
+class RunLog extends SqlStore {
   startRuleRun(run: { ruleId: string; ruleVersion: number; eventId: string }): number {
     return Number(
-      this.#stmt("INSERT INTO rule_runs (rule_id, rule_version, event_id, outcome, started_at) VALUES (?, ?, ?, 'failed', ?)")
+      this.stmt("INSERT INTO rule_runs (rule_id, rule_version, event_id, outcome, started_at) VALUES (?, ?, ?, 'failed', ?)")
         .run(run.ruleId, run.ruleVersion, run.eventId, new Date().toISOString()).lastInsertRowid,
     );
   }
 
   finishRuleRun(id: number, result: { outcome: RunOutcome; planId?: string | null; error?: string | null; logs?: string[] }): void {
-    this.#stmt("UPDATE rule_runs SET outcome = ?, plan_id = ?, error = ?, logs_json = ?, finished_at = ? WHERE id = ?")
+    this.stmt("UPDATE rule_runs SET outcome = ?, plan_id = ?, error = ?, logs_json = ?, finished_at = ? WHERE id = ?")
       .run(result.outcome, result.planId ?? null, result.error ?? null, result.logs?.length ? JSON.stringify(result.logs) : null, new Date().toISOString(), id);
   }
 
   recentRuleRuns(ruleId: string, limit: number): RuleRun[] {
-    const rows = this.#stmt("SELECT * FROM rule_runs WHERE rule_id = ? ORDER BY id DESC LIMIT ?").all(ruleId, limit) as {
+    const rows = this.stmt("SELECT * FROM rule_runs WHERE rule_id = ? ORDER BY id DESC LIMIT ?").all(ruleId, limit) as {
       id: number; rule_id: string; rule_version: number; event_id: string; plan_id: string | null; outcome: RunOutcome; error: string | null; logs_json: string | null; started_at: string; finished_at: string | null;
     }[];
     return rows.map((r) => ({
@@ -775,13 +708,105 @@ export class Store {
   }
 
   deleteRuleRunsBefore(cutoff: Date): void {
-    this.#stmt("DELETE FROM rule_runs WHERE started_at < ?").run(cutoff.toISOString());
+    this.stmt("DELETE FROM rule_runs WHERE started_at < ?").run(cutoff.toISOString());
+  }
+}
+
+class BytecodeStore extends SqlStore {
+  /** When this process last wrote each program's used_at. */
+  readonly #bytecodeTouched = new Map<string, number>();
+
+  getBytecode(key: string): Buffer | undefined {
+    const row = this.stmt("SELECT data FROM js_bytecode WHERE key = ?").get(key) as { data: Buffer } | undefined;
+    if (row) this.touchBytecode(key);
+    return row?.data;
   }
 
-  // --- Conversations ------------------------------------------------------
+  setBytecode(key: string, data: Buffer): void {
+    const now = new Date();
+    this.stmt("INSERT OR REPLACE INTO js_bytecode (key, data, used_at) VALUES (?, ?, ?)").run(key, data, now.toISOString());
+    this.#noteTouched(key, now.getTime());
+  }
 
+  /** Marks a program as used. used_at only decides a 30-day expiry, so it is written at most once a day. */
+  touchBytecode(key: string): void {
+    const now = Date.now();
+    const last = this.#bytecodeTouched.get(key);
+    if (last !== undefined && now - last < BYTECODE_TOUCH_INTERVAL_MS) return;
+    this.stmt("UPDATE js_bytecode SET used_at = ? WHERE key = ?").run(new Date(now).toISOString(), key);
+    this.#noteTouched(key, now);
+  }
+
+  #noteTouched(key: string, at: number): void {
+    this.#bytecodeTouched.delete(key);
+    this.#bytecodeTouched.set(key, at);
+    if (this.#bytecodeTouched.size > MAX_TOUCHED_BYTECODE) this.#bytecodeTouched.delete(this.#bytecodeTouched.keys().next().value!);
+  }
+
+  /** Programs no run has used since `cutoff` (old rule versions, earlier engine builds). */
+  deleteBytecodeBefore(cutoff: Date): void {
+    this.stmt("DELETE FROM js_bytecode WHERE used_at < ?").run(cutoff.toISOString());
+  }
+}
+
+class WasmStore extends SqlStore {
+  /** Keeps an uploaded module; the same bytes from the same person just take the new name (and the sources, when given). */
+  saveWasmModule(ownerId: string, name: string, data: Buffer, info: ModuleInfo, source?: WasmSource): WasmModule {
+    const now = new Date().toISOString();
+    this.stmt(
+      `INSERT INTO wasm_modules (owner_id, sha256, name, data, size, info_json, created_at, source_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (owner_id, sha256) DO UPDATE SET name = excluded.name, created_at = excluded.created_at, source_json = coalesce(excluded.source_json, source_json)`,
+    )
+      .run(ownerId, info.sha256, name, data, data.length, JSON.stringify(info), now, source ? JSON.stringify(source) : null);
+    return this.getWasmModule(ownerId, info.sha256)!;
+  }
+
+  /** One person's modules, newest first, without their bytes. */
+  listWasmModules(ownerId: string): WasmModule[] {
+    const rows = this.stmt(`SELECT ${WASM_COLUMNS} FROM wasm_modules WHERE owner_id = ? ORDER BY created_at DESC`).all(ownerId) as WasmModuleRow[];
+    return rows.map(toWasmModule);
+  }
+
+  getWasmModule(ownerId: string, sha256: string): WasmModule | undefined {
+    const row = this.stmt(`SELECT ${WASM_COLUMNS} FROM wasm_modules WHERE owner_id = ? AND sha256 = ?`).get(ownerId, sha256) as WasmModuleRow | undefined;
+    return row && toWasmModule(row);
+  }
+
+  /** Everyone who uploaded these bytes, oldest first. */
+  wasmUploaders(sha256: string): WasmModule[] {
+    const rows = this.stmt(`SELECT ${WASM_COLUMNS} FROM wasm_modules WHERE sha256 = ? ORDER BY created_at`).all(sha256) as WasmModuleRow[];
+    return rows.map(toWasmModule);
+  }
+
+  /** Distinct uploaded builds whose sha256 starts with `prefix` (lowercase hex). */
+  wasmShasWithPrefix(prefix: string): string[] {
+    const rows = this.stmt("SELECT DISTINCT sha256 FROM wasm_modules WHERE substr(sha256, 1, ?) = ? LIMIT 5").all(prefix.length, prefix) as Array<{ sha256: string }>;
+    return rows.map((r) => r.sha256);
+  }
+
+  /** The sources a build was compiled from, from whoever kept them. */
+  wasmSource(sha256: string): WasmSource | undefined {
+    const row = this.stmt("SELECT source_json FROM wasm_modules WHERE sha256 = ? AND source_json IS NOT NULL LIMIT 1").get(sha256) as { source_json: string } | undefined;
+    return row ? (JSON.parse(row.source_json) as WasmSource) : undefined;
+  }
+
+  /** The bytes, whoever uploaded them. */
+  wasmBytes(sha256: string): Buffer | undefined {
+    return (this.stmt("SELECT data FROM wasm_modules WHERE sha256 = ? LIMIT 1").get(sha256) as { data: Buffer } | undefined)?.data;
+  }
+
+  renameWasmModule(ownerId: string, sha256: string, name: string): void {
+    this.stmt("UPDATE wasm_modules SET name = ? WHERE owner_id = ? AND sha256 = ?").run(name, ownerId, sha256);
+  }
+
+  deleteWasmModule(ownerId: string, sha256: string): void {
+    this.stmt("DELETE FROM wasm_modules WHERE owner_id = ? AND sha256 = ?").run(ownerId, sha256);
+  }
+}
+
+class ConversationStore extends SqlStore {
   getConversation(channelId: string): ConversationRow | undefined {
-    const row = this.#stmt("SELECT * FROM conversations WHERE channel_id = ?").get(channelId) as
+    const row = this.stmt("SELECT * FROM conversations WHERE channel_id = ?").get(channelId) as
       | { channel_id: string; started_by: string; awake_until: number }
       | undefined;
     if (!row) return undefined;
@@ -789,7 +814,7 @@ export class Store {
   }
 
   saveConversation(conv: ConversationRow): void {
-    this.#stmt(
+    this.stmt(
       `INSERT INTO conversations (channel_id, started_by, awake_until, updated_at)
        VALUES (?, ?, ?, ?)
        ON CONFLICT(channel_id) DO UPDATE SET
@@ -800,16 +825,45 @@ export class Store {
 
   /** The latest time any channel stays awake, if one is awake now. */
   awakeUntil(now: number): number | undefined {
-    const row = this.#stmt("SELECT MAX(awake_until) AS until FROM conversations WHERE awake_until > ?").get(now) as { until: number | null };
+    const row = this.stmt("SELECT MAX(awake_until) AS until FROM conversations WHERE awake_until > ?").get(now) as { until: number | null };
     return row.until ?? undefined;
   }
 
   deleteExpiredConversations(now: number): void {
-    this.#stmt("DELETE FROM conversations WHERE awake_until <= ?").run(now);
+    this.stmt("DELETE FROM conversations WHERE awake_until <= ?").run(now);
   }
+}
 
-  close(): void {
-    this.#statements.clear();
-    this.db.close();
+/** Owns one connection. Each service gets only its own set of stores. */
+export class Store {
+  readonly db: Database.Database;
+  readonly close: () => void;
+  readonly transaction: Connection["transaction"];
+  readonly meta: MetaStore;
+  readonly settings: SettingsStore;
+  readonly log: AuditLog;
+  readonly plans: PlanStore;
+  readonly rules: RuleStore;
+  readonly timers: TimerStore;
+  readonly runs: RunLog;
+  readonly bytecode: BytecodeStore;
+  readonly wasm: WasmStore;
+  readonly conversations: ConversationStore;
+
+  constructor(path: string, masterKey: Buffer) {
+    const connection = new Connection(path);
+    this.db = connection.db;
+    this.close = connection.close.bind(connection);
+    this.transaction = connection.transaction.bind(connection);
+    this.meta = new MetaStore(connection);
+    this.settings = new SettingsStore(connection, masterKey);
+    this.log = new AuditLog(connection);
+    this.plans = new PlanStore(connection);
+    this.rules = new RuleStore(connection);
+    this.timers = new TimerStore(connection);
+    this.runs = new RunLog(connection);
+    this.bytecode = new BytecodeStore(connection);
+    this.wasm = new WasmStore(connection);
+    this.conversations = new ConversationStore(connection);
   }
 }

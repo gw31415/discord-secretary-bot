@@ -10,11 +10,13 @@ import type { ModelRole, PanelPage } from "./llm/panel.ts";
 import { asUpdate, replyEphemeral, selectedValues, userIdOf } from "./discord/respond.ts";
 import type { ProviderId } from "./llm/models.ts";
 
+type InteractionStores = Pick<Store, "settings" | "log">;
+
 // Interactions arrive over the Gateway (no HTTP endpoint). Each must be answered
 // within 3 seconds; everything here is a local DB operation, so no defer is needed.
 
-function panelUpdate(store: Store, userId: string, notice: string | undefined, page: PanelPage) {
-  return asUpdate(renderPanel(store, userId, notice, page));
+function panelUpdate(store: InteractionStores, userId: string, notice: string | undefined, page: PanelPage) {
+  return asUpdate(renderPanel(store.settings, userId, notice, page));
 }
 
 /** A press on a control this bot no longer draws: the screen is older than the bot. */
@@ -31,13 +33,13 @@ function pageOf(role: ModelRole): PanelPage {
 }
 
 // LLM settings belong to the person, not the server, so the panel is the same in every server.
-export async function handleInteraction(api: API, store: Store, interaction: APIInteraction): Promise<void> {
+export async function handleInteraction(api: API, store: InteractionStores, interaction: APIInteraction): Promise<void> {
   const userId = userIdOf(interaction);
   if (!userId) return;
   const actor = { kind: "user" as const, userId, via: "panel" as const };
 
   if (interaction.type === InteractionType.ApplicationCommand && interaction.data.name === "settings") {
-    await api.interactions.reply(interaction.id, interaction.token, renderPanel(store, userId));
+    await api.interactions.reply(interaction.id, interaction.token, renderPanel(store.settings, userId));
     return;
   }
 
@@ -56,8 +58,8 @@ export async function handleInteraction(api: API, store: Store, interaction: API
         await api.interactions.createModal(interaction.id, interaction.token, keyModal(action.provider));
         return;
       case "deleteKey": {
-        store.deleteApiKey(userId, action.provider);
-        store.audit(actor, "llm.key.delete", { provider: action.provider });
+        store.settings.deleteApiKey(userId, action.provider);
+        store.log.audit(actor, "llm.key.delete", { provider: action.provider });
         await api.interactions.updateMessage(
           interaction.id,
           interaction.token,
@@ -66,11 +68,11 @@ export async function handleInteraction(api: API, store: Store, interaction: API
         return;
       }
       case "selectModel": {
-        const hasKey = store.listKeys(userId).some((k) => k.provider === action.provider);
+        const hasKey = store.settings.listKeys(userId).some((k) => k.provider === action.provider);
         let notice: string;
         if (hasKey) {
-          store.setModel(userId, action.role, { provider: action.provider, model: action.model });
-          store.audit(actor, "llm.model.set", { role: action.role, provider: action.provider, model: action.model });
+          store.settings.setModel(userId, action.role, { provider: action.provider, model: action.model });
+          store.log.audit(actor, "llm.model.set", { role: action.role, provider: action.provider, model: action.model });
           notice = `${roleLabel(action.role)}モデルを ${modelName(action.role, action.provider, action.model)} にしました`;
         } else {
           notice = `${PROVIDERS[action.provider].label}のキーが登録されていません`;
@@ -79,14 +81,14 @@ export async function handleInteraction(api: API, store: Store, interaction: API
         return;
       }
       case "clearModel": {
-        store.setModel(userId, action.role, null);
-        store.audit(actor, "llm.model.set", { role: action.role, provider: null, model: null });
+        store.settings.setModel(userId, action.role, null);
+        store.log.audit(actor, "llm.model.set", { role: action.role, provider: null, model: null });
         const notice = { judge: "判定には言語モデルを使います", addressee: "宛先の判定には判定モデルを使います", code: "コードは言語モデルが書きます", reaction: "リアクションは判定モデルが選びます" }[action.role];
         await api.interactions.updateMessage(interaction.id, interaction.token, panelUpdate(store, userId, notice, pageOf(action.role)));
         return;
       }
       case "openTypedModelModal": {
-        const current = store.getSettings(userId)[action.role];
+        const current = store.settings.getSettings(userId)[action.role];
         await api.interactions.createModal(interaction.id, interaction.token, typedModelModal(action.role, current?.provider === "openrouter" ? current.model : undefined));
         return;
       }
@@ -95,8 +97,8 @@ export async function handleInteraction(api: API, store: Store, interaction: API
           await api.interactions.updateMessage(interaction.id, interaction.token, panelUpdate(store, userId, "このWebツールは使えません", "lookup"));
           return;
         }
-        store.setWebTool(userId, action.tool);
-        store.audit(actor, "llm.web.set", { tool: action.tool });
+        store.settings.setWebTool(userId, action.tool);
+        store.log.audit(actor, "llm.web.set", { tool: action.tool });
         await api.interactions.updateMessage(
           interaction.id,
           interaction.token,
@@ -105,8 +107,8 @@ export async function handleInteraction(api: API, store: Store, interaction: API
         return;
       }
       case "selectReadScope": {
-        store.setReadScope(userId, action.scope);
-        store.audit(actor, "llm.read_scope.set", { scope: action.scope });
+        store.settings.setReadScope(userId, action.scope);
+        store.log.audit(actor, "llm.read_scope.set", { scope: action.scope });
         await api.interactions.updateMessage(
           interaction.id,
           interaction.token,
@@ -124,13 +126,13 @@ export async function handleInteraction(api: API, store: Store, interaction: API
     if (action?.kind === "submitTypedModel") {
       const model = typedModelId(action.role, modalValue(interaction, "model") ?? "");
       let notice: string;
-      if (!store.listKeys(userId).some((k) => k.provider === "openrouter")) {
+      if (!store.settings.listKeys(userId).some((k) => k.provider === "openrouter")) {
         notice = "OpenRouterのキーが登録されていません";
       } else if (!findModel(action.role, "openrouter", model)) {
         notice = `OpenRouterに「${model.slice(0, 90)}」という${judgesOnly(action.role) ? "" : "会話用の"}モデルは見つかりません。openrouter.ai/models のIDを確かめてください`;
       } else {
-        store.setModel(userId, action.role, { provider: "openrouter", model });
-        store.audit(actor, "llm.model.set", { role: action.role, provider: "openrouter", model });
+        store.settings.setModel(userId, action.role, { provider: "openrouter", model });
+        store.log.audit(actor, "llm.model.set", { role: action.role, provider: "openrouter", model });
         notice = `${roleLabel(action.role)}モデルを ${modelName(action.role, "openrouter", model)} にしました`;
       }
       await api.interactions.updateMessage(interaction.id, interaction.token, panelUpdate(store, userId, notice, pageOf(action.role)));
@@ -145,8 +147,8 @@ export async function handleInteraction(api: API, store: Store, interaction: API
       await replyEphemeral(api, interaction, "処理できませんでした。もう一度試してください。");
       return;
     }
-    store.setApiKey(userId, action.provider, key);
-    store.audit(actor, "llm.key.set", { provider: action.provider }); // never the key itself
+    store.settings.setApiKey(userId, action.provider, key);
+    store.log.audit(actor, "llm.key.set", { provider: action.provider }); // never the key itself
     await api.interactions.updateMessage(
       interaction.id,
       interaction.token,

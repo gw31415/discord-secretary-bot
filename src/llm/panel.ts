@@ -7,7 +7,7 @@ import type {
   APIModalInteractionResponseCallbackData,
   APIStringSelectComponent,
 } from "discord-api-types/v10";
-import type { ReadScopeSetting, Store } from "../db.ts";
+import type { ReadScopeSetting, SettingsStore } from "../db.ts";
 import { isWebTool, WEB_TOOLS, webToolsFor, webToolWarning } from "../agent/web.ts";
 import type { WebTool } from "../agent/web.ts";
 import { findModel, isClassifier, judgesOnly, isKeyProviderId, isModelRole, isProviderId, KEY_PROVIDERS, PROVIDERS, selectableModels, TYPED_MODEL_PROVIDERS } from "./models.ts";
@@ -15,6 +15,8 @@ import type { KeyProviderId, ModelRole, ProviderId } from "./models.ts";
 import { ruleCustomId } from "../rules/panel.ts";
 import { NS, WASM_HOME_ID } from "../discord/custom-id.ts";
 import { button, v2Message } from "../discord/ui.ts";
+
+type PanelSettings = Pick<SettingsStore, "getSettings" | "listKeys">;
 
 export type { ModelRole };
 
@@ -48,7 +50,7 @@ export interface SetupStatus {
   missing: string[];
 }
 
-export function setupStatus(store: Store, userId: string): SetupStatus {
+export function setupStatus(store: PanelSettings, userId: string): SetupStatus {
   const keys = new Set(store.listKeys(userId).map((k) => k.provider));
   const settings = store.getSettings(userId);
   const missing: string[] = [];
@@ -72,7 +74,7 @@ const SELECT_LIMIT = 25;
 // selects past Discord's 25-option limit so no model is dropped. Optional roles
 // lead with the option that leaves the role unset. The panel is near Discord's
 // 40-component limit, so providers share a select.
-function roleSelects(store: Store, userId: string, role: ModelRole, placeholder: string, unset?: string): APIActionRowComponent<APIStringSelectComponent>[] {
+function roleSelects(store: PanelSettings, userId: string, role: ModelRole, placeholder: string, unset?: string): APIActionRowComponent<APIStringSelectComponent>[] {
   const providers = store.listKeys(userId).map((k) => k.provider).filter(isProviderId);
   const current = store.getSettings(userId)[role];
   // OpenRouter has hundreds of models, so its option opens a modal for the id instead, and
@@ -119,7 +121,7 @@ function navButton(page: PanelPage, label: string, current: PanelPage): APIButto
  * The settings panel: a home page with the general settings and the buttons to every page, and pages
  * for keys, models and the harness that hold only their own settings, their notice and the way back.
  */
-export function renderPanel(store: Store, userId: string, notice?: string, page: PanelPage = "home"): { flags: number; components: APIMessageTopLevelComponent[] } {
+export function renderPanel(store: PanelSettings, userId: string, notice?: string, page: PanelPage = "home"): { flags: number; components: APIMessageTopLevelComponent[] } {
   const body: APIComponentInContainer[] =
     page === "keys" ? keysPage(store, userId) : page === "models" ? modelsPage(store, userId) : page === "roles" ? rolesPage(store, userId) : page === "lookup" ? lookupPage(store, userId) : homePage(store, userId);
   body.push({ type: ComponentType.Separator });
@@ -152,7 +154,7 @@ function modelName(role: ModelRole, ref: { provider: ProviderId; model: string }
   return ref ? `${findModel(role, ref.provider, ref.model)?.name ?? ref.model}(${PROVIDERS[ref.provider].label})` : null;
 }
 
-function homePage(store: Store, userId: string): APIComponentInContainer[] {
+function homePage(store: PanelSettings, userId: string): APIComponentInContainer[] {
   const keys = store.listKeys(userId).map((k) => KEY_PROVIDERS[k.provider]?.label ?? k.provider);
   const settings = store.getSettings(userId);
   const language = modelName("response", settings.response);
@@ -179,7 +181,7 @@ function homePage(store: Store, userId: string): APIComponentInContainer[] {
 }
 
 // How the bot gathers information: the web outside the server, and how far it reads inside.
-function lookupPage(store: Store, userId: string): APIComponentInContainer[] {
+function lookupPage(store: PanelSettings, userId: string): APIComponentInContainer[] {
   return [
     { type: ComponentType.TextDisplay, content: `## ${LOOKUP_TITLE}` },
     ...webSection(store, userId),
@@ -189,7 +191,7 @@ function lookupPage(store: Store, userId: string): APIComponentInContainer[] {
   ];
 }
 
-function keysPage(store: Store, userId: string): APIComponentInContainer[] {
+function keysPage(store: PanelSettings, userId: string): APIComponentInContainer[] {
   const keys = new Map(store.listKeys(userId).map((k) => [k.provider, k.last4]));
   // Only the keys there are; the ones to register are in the select below.
   const keyLines = (Object.keys(KEY_PROVIDERS) as KeyProviderId[]).filter((p) => keys.has(p)).map((p) => `${KEY_PROVIDERS[p].label} · 末尾 \`${keys.get(p)}\``);
@@ -225,7 +227,7 @@ function keysPage(store: Store, userId: string): APIComponentInContainer[] {
   return body;
 }
 
-function modelsPage(store: Store, userId: string): APIComponentInContainer[] {
+function modelsPage(store: PanelSettings, userId: string): APIComponentInContainer[] {
   const body: APIComponentInContainer[] = [
     { type: ComponentType.TextDisplay, content: "## モデル" },
     { type: ComponentType.Separator },
@@ -250,7 +252,7 @@ function modelsPage(store: Store, userId: string): APIComponentInContainer[] {
 const NO_KEY = "先に「APIキー」でキーを登録すると、モデルを選べます。";
 
 // Part of the models page: each use takes the language or judge model unless one is chosen here.
-function rolesPage(store: Store, userId: string): APIComponentInContainer[] {
+function rolesPage(store: PanelSettings, userId: string): APIComponentInContainer[] {
   const body: APIComponentInContainer[] = [
     { type: ComponentType.TextDisplay, content: "## 用途別のモデル\n選ばなければ元のモデルを使います" },
     { type: ComponentType.Separator },
@@ -271,7 +273,7 @@ function rolesPage(store: Store, userId: string): APIComponentInContainer[] {
 }
 
 // Not required for setup: the bot answers without the web when none works.
-function webSection(store: Store, userId: string): APIComponentInContainer[] {
+function webSection(store: PanelSettings, userId: string): APIComponentInContainer[] {
   const settings = store.getSettings(userId);
   const keys = new Set(store.listKeys(userId).map((k) => k.provider));
   const warning = webToolWarning(settings.web, settings.response?.provider, keys, userId);
@@ -306,7 +308,7 @@ const READ_SCOPES: Record<ReadScopeSetting, { label: string; description: string
 
 // Replies normally read only what everyone in the channel can see; this decides
 // how the bot may go up to the speaker's own permissions when it needs to.
-function readScopeSelect(store: Store, userId: string): APIComponentInContainer {
+function readScopeSelect(store: PanelSettings, userId: string): APIComponentInContainer {
   const current = store.getSettings(userId).readScope;
   return {
     type: ComponentType.ActionRow,

@@ -69,7 +69,7 @@ const SCHEDULE_MAX_SLEEP_MS = 10 * 60 * 1000;
 const MAX_WAIT_PERIODS = 5;
 
 export interface RuleEngineDeps {
-  store: Store;
+  store: Pick<Store, "rules" | "runs" | "timers" | "meta" | "log" | "transaction">;
   caches: Pick<GuildCaches, "get">;
   planner: Pick<Planner, "runForRule">;
   selfId: () => string;
@@ -139,8 +139,8 @@ export function haltKey(guildId: string): string {
   return `rules_halted:${guildId}`;
 }
 
-export function readHalt(store: Pick<Store, "getMeta">, guildId: string): Halt | null {
-  const raw = store.getMeta(haltKey(guildId));
+export function readHalt(store: Pick<Store, "meta">, guildId: string): Halt | null {
+  const raw = store.meta.getMeta(haltKey(guildId));
   return raw ? (JSON.parse(raw) as Halt) : null;
 }
 
@@ -288,7 +288,7 @@ export class RuleEngine {
     if (!guildId || !TRIGGERS[event]) return;
     const cache = this.deps.caches.get(guildId);
     if (!cache?.guild) return;
-    const rules = this.deps.store.enabledRules(guildId, event);
+    const rules = this.deps.store.rules.enabledRules(guildId, event);
     if (rules.length === 0 || this.halted(guildId)) return;
     const guild = cache.guild;
     const origin = TRIGGERS[event]!.synthetic ? null : this.origin(event, guildId, data);
@@ -313,7 +313,7 @@ export class RuleEngine {
     const counts = { fired: 0, limited: 0 };
     const guild = this.deps.caches.get(guildId)?.guild;
     if (!guild || this.halted(guildId)) return counts;
-    const rules = this.deps.store.enabledRules(guildId, "INTERACTION_CREATE").filter((rule) => {
+    const rules = this.deps.store.rules.enabledRules(guildId, "INTERACTION_CREATE").filter((rule) => {
       const actor = this.#actorFor(rule, "INTERACTION_CREATE", data);
       return actor !== null && this.#visible(rule, guild, "INTERACTION_CREATE", data, actor ?? rule.ownerId);
     });
@@ -345,7 +345,7 @@ export class RuleEngine {
    */
   syncSchedules(guildId: string): void {
     const ready = !!this.deps.caches.get(guildId)?.guild;
-    const wanted = new Map((ready ? this.deps.store.enabledRules(guildId, "SCHEDULE") : []).map((rule) => [rule.id, rule]));
+    const wanted = new Map((ready ? this.deps.store.rules.enabledRules(guildId, "SCHEDULE") : []).map((rule) => [rule.id, rule]));
     for (const [id, entry] of this.#schedules) {
       if (entry.guildId !== guildId || wanted.get(id)?.version === entry.version) continue;
       this.#schedules.delete(id);
@@ -404,7 +404,7 @@ export class RuleEngine {
 
   /** A SCHEDULE rule's time came. */
   #scheduled(ruleId: string, version: number): void {
-    const rule = this.deps.store.getRule(ruleId);
+    const rule = this.deps.store.rules.getRule(ruleId);
     if (!rule?.enabled || rule.version !== version || this.halted(rule.guildId) || !this.deps.caches.get(rule.guildId)?.guild) return;
     this.#fire(rule, "SCHEDULE", syntheticEvent("SCHEDULE", rule.guildId, rule.trigger, this.deps.now())!);
   }
@@ -430,7 +430,7 @@ export class RuleEngine {
     for (const guildId of guildIds) {
       if (!this.deps.caches.get(guildId)?.guild) continue;
       // Stopped rules drop what they asked for meanwhile, rather than act on it late.
-      const timers = this.deps.store.takeDueRuleTimers(guildId, now);
+      const timers = this.deps.store.timers.takeDueRuleTimers(guildId, now);
       if (this.halted(guildId)) continue;
       for (const timer of timers) this.#fireTimer(timer, now);
     }
@@ -441,7 +441,7 @@ export class RuleEngine {
   #armTimers(): void {
     const { setTimer = defaultSetTimer, clearTimer = defaultClearTimer } = this.deps;
     const served = [...(this.deps.guildIds?.() ?? [])].filter((id) => this.deps.caches.get(id)?.guild);
-    const next = this.deps.store.nextRuleTimerDue(served);
+    const next = this.deps.store.timers.nextRuleTimerDue(served);
     if (next === null) {
       if (this.#sleep) clearTimer(this.#sleep.timer);
       this.#sleep = null;
@@ -463,7 +463,7 @@ export class RuleEngine {
   /** A later() request's time came: the rule runs on it as whoever the run that asked acted as. */
   #fireTimer(timer: RuleTimer, now: number): void {
     const { store } = this.deps;
-    const rule = store.getRule(timer.ruleId);
+    const rule = store.rules.getRule(timer.ruleId);
     if (!rule?.enabled) return;
     const event: Data = {
       guild_id: timer.guildId,
@@ -473,8 +473,8 @@ export class RuleEngine {
     };
     if (this.#allowRun(rule) !== 0) {
       // Kept for a little later rather than lost.
-      const [id] = store.addRuleTimers(rule.id, rule.guildId, timer.actorId, [{ dueAt: now + LATER_RETRY_MS, chain: timer.chain }]);
-      if (timer.message) store.setRuleTimersMessage([id!], timer.message.channelId, timer.message.messageId);
+      const [id] = store.timers.addRuleTimers(rule.id, rule.guildId, timer.actorId, [{ dueAt: now + LATER_RETRY_MS, chain: timer.chain }]);
+      if (timer.message) store.timers.setRuleTimersMessage([id!], timer.message.channelId, timer.message.messageId);
       return; // runTimers sleeps until it after this.
     }
     const actor = timer.actorId && timer.actorId !== rule.ownerId ? timer.actorId : undefined;
@@ -550,7 +550,7 @@ export class RuleEngine {
     const deferred = this.#deferred.get(ruleId);
     if (!deferred) return;
     this.#deferred.delete(ruleId);
-    const rule = this.deps.store.getRule(ruleId);
+    const rule = this.deps.store.rules.getRule(ruleId);
     if (!rule?.enabled || rule.version !== deferred.version || this.halted(rule.guildId)) return;
     for (const batch of deferred.batches) this.#start(rule, batch);
   }
@@ -582,7 +582,7 @@ export class RuleEngine {
     const pending = this.#pending.get(ruleId);
     if (!pending) return;
     this.#pending.delete(ruleId);
-    const rule = this.deps.store.getRule(ruleId);
+    const rule = this.deps.store.rules.getRule(ruleId);
     const last = pending.batch.at(-1);
     if (!rule?.enabled || rule.version !== pending.version || !last) return;
     this.#start(rule, pending.batch);
@@ -609,8 +609,8 @@ export class RuleEngine {
       this.#runs.set(rule.id, recent);
       if ((this.#limitedNoted.get(rule.id) ?? 0) <= now) {
         this.#limitedNoted.set(rule.id, now + 60_000);
-        const id = this.deps.store.startRuleRun({ ruleId: rule.id, ruleVersion: rule.version, eventId: "-" });
-        this.deps.store.finishRuleRun(id, { outcome: "rate_limited", error: `1分あたり${rule.limits.perMinute}回を超えたため、この間のイベントは枠が空いたときにまとめて1回で処理します` });
+        const id = this.deps.store.runs.startRuleRun({ ruleId: rule.id, ruleVersion: rule.version, eventId: "-" });
+        this.deps.store.runs.finishRuleRun(id, { outcome: "rate_limited", error: `1分あたり${rule.limits.perMinute}回を超えたため、この間のイベントは枠が空いたときにまとめて1回で処理します` });
       }
       return Math.max(1, recent[0]! + 60_000 - now);
     }
@@ -638,7 +638,7 @@ export class RuleEngine {
   async #run(ruleId: string, version: number, eventId: string, batch: BatchItem[], reader?: Pick<Reader, "get">, actorId?: string): Promise<CommandReport | null> {
     const { store } = this.deps;
     // The rule may have been switched off, changed or stopped while queued.
-    const rule = store.getRule(ruleId);
+    const rule = store.rules.getRule(ruleId);
     if (!rule?.enabled || rule.version !== version || this.halted(rule.guildId)) return null;
     const actor = actorId ?? rule.ownerId;
     const command = actorId !== undefined;
@@ -651,21 +651,21 @@ export class RuleEngine {
     const visible = shown.filter((_, i) => members[i]);
     if (visible.length === 0) return command ? { outcome: "skipped", error: "このチャンネルでは使えません", reply: null, images: [], steps: 0 } : null;
     batch = visible;
-    const runId = store.startRuleRun({ ruleId, ruleVersion: version, eventId });
+    const runId = store.runs.startRuleRun({ ruleId, ruleVersion: version, eventId });
     // The owner must still hold everything the rule allows, as at approval, even when someone else ran its command.
     const owned = ownerAllowProblems(guild, rule.ownerId, this.deps.selfId(), rule.allow, "ルールの作成者");
     if (owned.length > 0) {
       const error = owned.join("\n").slice(0, MAX_ERROR);
       // This is the rule's own problem, so it counts toward switching the rule off.
       this.#record(rule, true, error, () => {
-        store.finishRuleRun(runId, { outcome: "rejected", error, logs: [] });
-        store.audit({ kind: "user", userId: actor, via: "rule" }, "rule.run", { outcome: "rejected", event: eventId, version }, undefined, rule.id);
+        store.runs.finishRuleRun(runId, { outcome: "rejected", error, logs: [] });
+        store.log.audit({ kind: "user", userId: actor, via: "rule" }, "rule.run", { outcome: "rejected", event: eventId, version }, undefined, rule.id);
       });
       return { outcome: "rejected", error, reply: null, images: [], steps: 0 };
     }
     const last = batch.at(-1)!;
-    let result = await this.evaluate(rule, last.event, reader, last.eventName, batch, store.getRuleState(rule.id), last.eventName === "COMMAND", actor);
-    if (result.later?.length && store.countRuleTimers(rule.id) + result.later.length > MAX_PENDING_LATER) {
+    let result = await this.evaluate(rule, last.event, reader, last.eventName, batch, store.rules.getRuleState(rule.id), last.eventName === "COMMAND", actor);
+    if (result.later?.length && store.timers.countRuleTimers(rule.id) + result.later.length > MAX_PENDING_LATER) {
       result = { kind: "error", error: `later() で待っている予約がルールごとの上限(${MAX_PENDING_LATER}件)を超えます`, logs: result.logs };
     }
     // A TIMER run that asks again continues the chain; a chain ends after MAX_LATER_CHAIN runs.
@@ -683,9 +683,9 @@ export class RuleEngine {
     // Kept only when the run went through, so a failed run is retried from the same state.
     let timers: number[] = [];
     const keepState = () => {
-      if (result.state) store.setRuleState(rule.id, result.state.value);
+      if (result.state) store.rules.setRuleState(rule.id, result.state.value);
       if (result.later?.length) {
-        timers = store.addRuleTimers(rule.id, rule.guildId, actor === rule.ownerId ? null : actor, result.later.map((dueAt) => ({ dueAt, chain: chain + 1 })));
+        timers = store.timers.addRuleTimers(rule.id, rule.guildId, actor === rule.ownerId ? null : actor, result.later.map((dueAt) => ({ dueAt, chain: chain + 1 })));
         this.#armTimers();
       }
     };
@@ -694,7 +694,7 @@ export class RuleEngine {
       const error = result.kind === "error" ? result.error : answerError;
       const outcome = error === null ? "no_change" : "failed";
       // A command run that failed only because whoever ran it has no judge model is not the rule's fault.
-      this.#record(rule, (result.kind === "error" && !(command && error?.includes(NO_DECIDE))) || answerError !== null, error, () => store.finishRuleRun(runId, { outcome, error, logs: result.logs }));
+      this.#record(rule, (result.kind === "error" && !(command && error?.includes(NO_DECIDE))) || answerError !== null, error, () => store.runs.finishRuleRun(runId, { outcome, error, logs: result.logs }));
       return { outcome, error, reply, images, steps: 0, ...(result.response !== undefined ? { response: result.response } : {}), ...(timers.length ? { timers } : {}) };
     }
     // A TIMER from a command may edit that command's reply as whoever ran it, without managing messages.
@@ -731,8 +731,8 @@ export class RuleEngine {
     }
     // A command turned down for what its runner may not do says nothing about the rule, and must not let anyone switch it off.
     this.#record(rule, outcome === "failed" || (outcome === "rejected" && !command), error, () => {
-      store.finishRuleRun(runId, { outcome, planId, error: error?.slice(0, MAX_ERROR) ?? null, logs: result.logs });
-      store.audit({ kind: "user", userId: actor, via: "rule" }, "rule.run", { outcome, event: eventId, version }, planId ?? undefined, rule.id);
+      store.runs.finishRuleRun(runId, { outcome, planId, error: error?.slice(0, MAX_ERROR) ?? null, logs: result.logs });
+      store.log.audit({ kind: "user", userId: actor, via: "rule" }, "rule.run", { outcome, event: eventId, version }, planId ?? undefined, rule.id);
     });
     return { outcome, error: error?.slice(0, MAX_ERROR) ?? null, reply, images, steps: result.drafts.length, ...(result.response !== undefined ? { response: result.response } : {}), ...(timers.length ? { timers } : {}) };
   }
@@ -775,11 +775,11 @@ export class RuleEngine {
     const { store } = this.deps;
     const count = store.transaction(() => {
       write();
-      const n = store.recordRuleResult(rule.id, failed);
+      const n = store.rules.recordRuleResult(rule.id, failed);
       if (!failed || n < rule.limits.maxConsecutiveFailures) return null;
       const reason = `${n}回続けて失敗したため自動で止めました`;
-      store.setRuleEnabled(rule.id, false, reason);
-      store.audit({ kind: "system" }, "rule.auto_disable", { reason, lastError: error?.slice(0, MAX_ERROR) ?? null }, undefined, rule.id);
+      store.rules.setRuleEnabled(rule.id, false, reason);
+      store.log.audit({ kind: "system" }, "rule.auto_disable", { reason, lastError: error?.slice(0, MAX_ERROR) ?? null }, undefined, rule.id);
       return n;
     });
     if (count === null) return;
@@ -791,7 +791,7 @@ export class RuleEngine {
       [
         `${guildName ? `${guildName} の` : ""}ルール「${rule.name}」が${count}回続けて失敗したので止めました。`,
         ...(lastError ? [`最後のエラー: ${lastError}`] : []),
-        `直したら ${settingsCommand(this.deps.store.getMeta(SETTINGS_COMMAND_ID))} の「ルール」から再開できます。`,
+        `直したら ${settingsCommand(this.deps.store.meta.getMeta(SETTINGS_COMMAND_ID))} の「ルール」から再開できます。`,
       ].join("\n"),
     ).catch(() => undefined);
   }
@@ -900,11 +900,11 @@ export class RuleEngine {
   /** The owner left the server: their rules stop, since nobody's permissions back them any more. */
   ownerLeft(guildId: string, userId: string): void {
     let changed = false;
-    for (const rule of this.deps.store.listRules(guildId, userId)) {
+    for (const rule of this.deps.store.rules.listRules(guildId, userId)) {
       if (!rule.enabled) continue;
       const reason = "作成者がサーバーを抜けたため自動で止めました";
-      this.deps.store.setRuleEnabled(rule.id, false, reason);
-      this.deps.store.audit({ kind: "system" }, "rule.auto_disable", { reason }, undefined, rule.id);
+      this.deps.store.rules.setRuleEnabled(rule.id, false, reason);
+      this.deps.store.log.audit({ kind: "system" }, "rule.auto_disable", { reason }, undefined, rule.id);
       changed = true;
     }
     if (changed) this.deps.onRulesChanged?.(guildId);

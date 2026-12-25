@@ -291,7 +291,7 @@ test("a plan is proposed, approved by its actor, re-verified and executed in ord
       { op: "POST /channels/{channel}/messages", path: { channel: { $ref: "steps.s1.result.id" } }, body: { content: "hello" } },
     ],
   });
-  assert.equal(store.getPlan(plan.id)!.status, "pending_approval");
+  assert.equal(store.plans.getPlan(plan.id)!.status, "pending_approval");
   const dialog = replies.find((r) => r.kind === "createMessage")!.body;
   assert.equal(dialog.message_reference.message_id, "400");
   assert.deepEqual(dialog.allowed_mentions, { parse: [] });
@@ -304,9 +304,9 @@ test("a plan is proposed, approved by its actor, re-verified and executed in ord
   assert.equal(calls.length, 0);
 
   await planner.handleInteraction(click(plan, "run", "1"));
-  await settle(() => store.getPlan(plan.id)!.status === "succeeded");
+  await settle(() => store.plans.getPlan(plan.id)!.status === "succeeded");
   // The second step posts into the channel the first one created.
-  const created = store.getSteps(plan.id)[0]!.resultId;
+  const created = store.plans.getSteps(plan.id)[0]!.resultId;
   assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), [`POST /guilds/${GUILD}/channels`, `POST /channels/${created}/messages`]);
   assert.match(calls[0]!.options!.reason!, /owner の依頼/);
   const post = calls[1]!.options!.body as Record<string, unknown>;
@@ -314,7 +314,7 @@ test("a plan is proposed, approved by its actor, re-verified and executed in ord
   assert.deepEqual(post.allowed_mentions, { parse: ["users"] });
   assert.match(dialogText(replies.at(-1)!.body), /✅ 実行しました/);
   assert.deepEqual(dialogButtons(replies.at(-1)!.body), []);
-  assert.deepEqual(store.getSteps(plan.id).map((s) => s.state), ["done", "done"]);
+  assert.deepEqual(store.plans.getSteps(plan.id).map((s) => s.state), ["done", "done"]);
 });
 
 test("destructive plans ask for the target's name before running", async () => {
@@ -336,13 +336,13 @@ test("destructive plans ask for the target's name before running", async () => {
 
   await planner.handleInteraction(modal(plan, "1", "generall"));
   assert.match(replies.at(-1)!.body.content, /一致しない/);
-  assert.equal(store.getPlan(plan.id)!.status, "pending_approval");
+  assert.equal(store.plans.getPlan(plan.id)!.status, "pending_approval");
 
   await planner.handleInteraction(modal(plan, "1", "general"));
-  await settle(() => store.getPlan(plan.id)!.status === "succeeded");
+  await settle(() => store.plans.getPlan(plan.id)!.status === "succeeded");
   assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ["DELETE /channels/10"]);
   // The channel was snapshotted before deletion so it can be recreated.
-  assert.equal(store.getSnapshot(plan.id, "s1")!.data!.name, "general");
+  assert.equal(store.plans.getSnapshot(plan.id, "s1")!.data!.name, "general");
 });
 
 test("a few message deletions take one click; more ask for the count, since a message has no name", async () => {
@@ -366,9 +366,9 @@ test("a plan is aborted when its target changed after the proposal", async () =>
   assert.match(dialogText(renderDialog(plan, { status: "pending_approval" })), /名前: "general" → "chat"/);
   channels["10"].name = "renamed";
   await planner.handleInteraction(click(plan, "run", "1"));
-  await settle(() => store.getPlan(plan.id)!.status === "aborted");
+  await settle(() => store.plans.getPlan(plan.id)!.status === "aborted");
   assert.equal(calls.length, 0);
-  assert.match(store.getPlan(plan.id)!.reason!, /^#general が変更案を出したあとに変わりました$/);
+  assert.match(store.plans.getPlan(plan.id)!.reason!, /^#general が変更案を出したあとに変わりました$/);
   assert.match(dialogText(replies.at(-1)!.body), /\n⚠️ 中止しました。#general が変更案を出したあとに変わりました。$/);
 });
 
@@ -381,7 +381,7 @@ test("permissions lost after approval abort the plan", async () => {
   members["2"].roles = [];
   await planner.handleInteraction(click(plan, "run", "2"));
   await planner.handleInteraction(modal(plan, "2", "1"));
-  await settle(() => store.getPlan(plan.id)!.status === "aborted");
+  await settle(() => store.plans.getPlan(plan.id)!.status === "aborted");
   assert.equal(calls.length, 0);
 });
 
@@ -397,24 +397,24 @@ test("a failed step stops the plan; restore proposes the inverse of what was don
   });
   failures.add(`/guilds/${GUILD}/members/2/roles/${MOD_ROLE}`);
   await planner.handleInteraction(click(plan, "run", "1"));
-  await settle(() => store.getPlan(plan.id)!.status === "failed");
-  assert.deepEqual(store.getSteps(plan.id).map((s) => s.state), ["done", "failed", "pending"]);
+  await settle(() => store.plans.getPlan(plan.id)!.status === "failed");
+  assert.deepEqual(store.plans.getSteps(plan.id).map((s) => s.state), ["done", "failed", "pending"]);
   assert.match(dialogText(replies.at(-1)!.body), /途中で失敗しました\(1\/3件完了\)/);
   // Discord's words stay with the step; the dialog names the step by its line and says the error in Japanese.
-  assert.equal(store.getSteps(plan.id)[1]!.error, "Missing Permissions");
-  assert.equal(store.getPlan(plan.id)!.reason, "1. ロール付与ができませんでした。権限が足りません。");
+  assert.equal(store.plans.getSteps(plan.id)[1]!.error, "Missing Permissions");
+  assert.equal(store.plans.getPlan(plan.id)!.reason, "1. ロール付与ができませんでした。権限が足りません。");
   assert.match(dialogText(replies.at(-1)!.body), /\n　→ 権限が足りません\n/);
   assert.doesNotMatch(dialogText(replies.at(-1)!.body), /「復元」は/);
   assert.deepEqual(dialogButtons(replies.at(-1)!.body), ["再開", "復元", "そのまま"]);
 
-  const { drafts, skipped } = planner.restoreDrafts(store.getPlan(plan.id)!);
+  const { drafts, skipped } = planner.restoreDrafts(store.plans.getPlan(plan.id)!);
   assert.deepEqual(drafts, [{ op: "DELETE /guilds/{guild}/members/{user}/roles/{role}", path: { user: "3", role: MOD_ROLE } }]);
   assert.deepEqual(skipped, []);
 
   // Resume retries from the failed step once the cause is gone.
   failures.clear();
   await planner.handleInteraction(click(plan, "resume", "1"));
-  await settle(() => store.getPlan(plan.id)!.status === "succeeded");
+  await settle(() => store.plans.getPlan(plan.id)!.status === "succeeded");
   assert.deepEqual(
     calls.map((c) => `${c.method} ${c.path}`),
     [
@@ -435,10 +435,10 @@ test("unanswered dialogs expire after five minutes", async () => {
   });
   now.t += 4 * 60_000;
   await planner.sweep();
-  assert.equal(store.getPlan(plan.id)!.status, "pending_approval");
+  assert.equal(store.plans.getPlan(plan.id)!.status, "pending_approval");
   now.t += 2 * 60_000;
   await planner.sweep();
-  assert.equal(store.getPlan(plan.id)!.status, "cancelled");
+  assert.equal(store.plans.getPlan(plan.id)!.status, "cancelled");
   assert.match(dialogText(replies.at(-1)!.body), /期限\(5分\)が切れました/);
   assert.deepEqual(dialogButtons(replies.at(-1)!.body), ["出し直す"]);
   // A late click does nothing.
@@ -452,12 +452,12 @@ test("a restart marks interrupted plans failed so they can be resumed", async ()
     guildId: GUILD, channelId: "10", replyToId: null, actorId: "1", shareable: new Set(["10"]),
     drafts: [{ op: "POST /channels/{channel}/messages", path: { channel: "10" }, body: { content: "x" } }],
   });
-  store.transitionPlan(plan.id, ["pending_approval"], "approved", { approvedBy: "1" });
-  store.transitionPlan(plan.id, ["approved"], "executing");
-  store.markStepInFlight(plan.id, "s1", {});
+  store.plans.transitionPlan(plan.id, ["pending_approval"], "approved", { approvedBy: "1" });
+  store.plans.transitionPlan(plan.id, ["approved"], "executing");
+  store.plans.markStepInFlight(plan.id, "s1", {});
   await planner.recover();
-  assert.equal(store.getPlan(plan.id)!.status, "failed");
-  assert.match(store.getSteps(plan.id)[0]!.error!, /再起動/);
+  assert.equal(store.plans.getPlan(plan.id)!.status, "failed");
+  assert.match(store.plans.getSteps(plan.id)[0]!.error!, /再起動/);
 });
 
 test("custom ids round-trip and reject unknown actions", () => {
@@ -503,7 +503,7 @@ test("only irreversible steps ask for typed confirmation; reversible plans run o
   assert.equal(reversible.risk, "destructive");
   await planner.handleInteraction(click(reversible, "run", "1"));
   assert.notEqual(replies.at(-1)!.kind, "modal");
-  await settle(() => store.getPlan(reversible.id)!.status === "succeeded");
+  await settle(() => store.plans.getPlan(reversible.id)!.status === "succeeded");
 
   const ban = await planner.propose({
     guildId: GUILD, channelId: "10", replyToId: null, actorId: "1", shareable: new Set(["10"]),
@@ -521,7 +521,7 @@ test("出し直す re-validates an expired plan and takes over the same dialog",
     guildId: GUILD, channelId: "10", replyToId: null, actorId: "1", shareable: new Set(["10"]),
     drafts: [{ op: "POST /channels/{channel}/messages", path: { channel: "10" }, body: { content: "x" } }],
   });
-  const messageId = store.getPlan(plan.id)!.messageId;
+  const messageId = store.plans.getPlan(plan.id)!.messageId;
   now.t += 6 * 60_000;
   await planner.sweep();
   await planner.handleInteraction(click(plan, "redo", "1"));
@@ -533,9 +533,9 @@ test("出し直す re-validates an expired plan and takes over the same dialog",
   assert.equal(edited.kind, "editMessage");
   assert.match(dialogText(edited.body), /期限 <t:\d+:R>$/);
   assert.equal(replies.filter((r) => r.kind === "createMessage").length, 1);
-  const newId = store.recentPlans({ guildId: GUILD, limit: 1 })[0]!.plan.id;
+  const newId = store.plans.recentPlans({ guildId: GUILD, limit: 1 })[0]!.plan.id;
   assert.notEqual(newId, plan.id);
-  const fresh = store.getPlan(newId)!;
+  const fresh = store.plans.getPlan(newId)!;
   assert.equal(fresh.plan.revises, plan.id);
   assert.equal(fresh.messageId, messageId);
   assert.equal(fresh.status, "pending_approval");
@@ -569,7 +569,7 @@ test("修正 opens a modal and hands the instruction to the agent", async () => 
     guildId: GUILD, channelId: "10", replyToId: null, actorId: "1", shareable: new Set(["10"]),
     drafts: [{ op: "POST /guilds/{guild}/channels", body: { name: "news" } }], replaces: plan.id,
   });
-  assert.equal(planner.deps.store.getPlan(plan.id)!.status, "cancelled");
+  assert.equal(planner.deps.store.plans.getPlan(plan.id)!.status, "cancelled");
   assert.match(dialogText(replies.at(-1)!.body), /#news/);
   assert.equal(revised.revises, plan.id);
 });
@@ -618,7 +618,7 @@ test("a plan made from code opens on its explanation and the changes; the code a
   assert.match(dialogText(replies.at(-1)!.body), /```json\n\[\{"id":"s1"/);
   await planner.handleInteraction(click(plan, "cancel", "1"));
   assert.match(dialogText(replies.at(-1)!.body), /```json/);
-  assert.equal(store.getPlan(plan.id)!.status, "cancelled");
+  assert.equal(store.plans.getPlan(plan.id)!.status, "cancelled");
 });
 
 test("a plan made from steps has no code view", async () => {
@@ -644,9 +644,9 @@ test("a channel the dialog showed must still be one its actor can see when they 
   // After the proposal, the moderator is shut out of #staff.
   channels["11"].permission_overwrites = [{ id: "2", type: 1, allow: "0", deny: String(P.ViewChannel) }];
   await planner.handleInteraction(click(plan, "run", "2"));
-  await settle(() => store.getPlan(plan.id)!.status === "aborted");
+  await settle(() => store.plans.getPlan(plan.id)!.status === "aborted");
   assert.equal(calls.length, 0);
-  assert.match(store.getPlan(plan.id)!.reason!, /^権限が足りなくなりました。1\. チャンネル作成: #staff を依頼者が見られなくなりました。$/);
+  assert.match(store.plans.getPlan(plan.id)!.reason!, /^権限が足りなくなりました。1\. チャンネル作成: #staff を依頼者が見られなくなりました。$/);
 });
 
 const RULE = {
@@ -667,7 +667,7 @@ test("a rule's plan runs without a dialog, as its owner, inside its allow list",
   assert.equal(replies.length, 0); // no dialog
   assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ["POST /channels/10/messages"]);
   assert.match(calls[0]!.options!.reason!, /owner のルール「挨拶」/);
-  const row = store.getPlan(done.plan.id)!;
+  const row = store.plans.getPlan(done.plan.id)!;
   assert.equal(row.plan.actor.via, "rule");
   assert.equal(row.approvedBy, "1");
   // Marked before it is sent too, since the gateway may report it before the response arrives.
@@ -802,14 +802,14 @@ test("one approval runs the steps and registers the rules, with the steps' resul
   assert.match(details, /確かめました/);
   assert.match(details, /lobby: \(s1 で作るもののid\)/);
   assert.match(details, /対象の条件: .*📞/);
-  assert.equal(t.store.listRules(GUILD).length, 0); // nothing is registered before the approval
+  assert.equal(t.store.rules.listRules(GUILD).length, 0); // nothing is registered before the approval
 
   // One click: the lobby is made, then both rules are registered.
-  t.store.setMeta("command_id:settings", "99");
+  t.store.meta.setMeta("command_id:settings", "99");
   await t.planner.handleInteraction(click(plan, "run", "1"));
-  await settle(() => t.store.getPlan(plan.id)!.status === "succeeded");
-  const lobby = t.store.getSteps(plan.id)[0]!.resultId!;
-  const rules = t.store.listRules(GUILD);
+  await settle(() => t.store.plans.getPlan(plan.id)!.status === "succeeded");
+  const lobby = t.store.plans.getSteps(plan.id)[0]!.resultId!;
+  const rules = t.store.rules.listRules(GUILD);
   assert.equal(rules.length, 2);
   const made = rules.find((r) => r.name === "通話部屋を作る")!;
   assert.deepEqual(made.params, { lobby });
@@ -833,10 +833,10 @@ test("the rules a plan registers are checked against the actor's permissions aga
   t.members["2"].roles = [];
   t.cache.guild!.members.set("2", { userId: "2", roleIds: [], bot: false });
   await t.planner.handleInteraction(click(plan, "run", "2"));
-  await settle(() => t.store.getPlan(plan.id)!.status === "aborted");
+  await settle(() => t.store.plans.getPlan(plan.id)!.status === "aborted");
   assert.equal(t.calls.length, 0);
-  assert.equal(t.store.listRules(GUILD).length, 0);
-  assert.match(t.store.getPlan(plan.id)!.reason!, /ルール「空き部屋を消す」: 許す操作に必要な権限をあなたが持っていません: チャンネルの管理/);
+  assert.equal(t.store.rules.listRules(GUILD).length, 0);
+  assert.match(t.store.plans.getPlan(plan.id)!.reason!, /ルール「空き部屋を消す」: 許す操作に必要な権限をあなたが持っていません: チャンネルの管理/);
 });
 
 test("a command's plan needs its rule's owner to still hold what the rule allows, even when someone else ran it", async () => {
@@ -852,7 +852,7 @@ test("a command's plan needs its rule's owner to still hold what the rule allows
   assert.equal(done.status, "aborted");
   assert.match(done.reason!, /ルールの作成者が持っていません: チャンネルの管理/);
   assert.equal(calls.length, 1);
-  assert.equal(store.getPlan(done.plan.id)!.plan.rule!.ownerId, "2");
+  assert.equal(store.plans.getPlan(done.plan.id)!.plan.rule!.ownerId, "2");
 });
 
 test("rules are checked at proposal: refs must point to the plan's steps, and a plan may be rules alone", async () => {
@@ -872,8 +872,8 @@ test("rules are checked at proposal: refs must point to the plan's steps, and a 
   const plan = await t.planner.propose({ ...base, drafts: [], rules: [CLEANUP_RULE] });
   assert.equal(plan.steps.length, 0);
   await t.planner.handleInteraction(click(plan, "run", "1"));
-  await settle(() => t.store.getPlan(plan.id)!.status === "succeeded");
-  assert.equal(t.store.listRules(GUILD).length, 1);
+  await settle(() => t.store.plans.getPlan(plan.id)!.status === "succeeded");
+  assert.equal(t.store.rules.listRules(GUILD).length, 1);
   assert.equal(t.calls.length, 0);
 });
 
@@ -885,8 +885,8 @@ test("a new version of a rule lists what changes from the one it replaces", asyn
   const base = { guildId: GUILD, channelId: "10", replyToId: null, actorId: "1", shareable: new Set(["10"]), reader, request: "x" };
   const first = await t.planner.propose({ ...base, drafts: [], rules: [CLEANUP_RULE] });
   await t.planner.handleInteraction(click(first, "run", "1"));
-  await settle(() => t.store.getPlan(first.id)!.status === "succeeded");
-  const old = t.store.listRules(GUILD)[0]!;
+  await settle(() => t.store.plans.getPlan(first.id)!.status === "succeeded");
+  const old = t.store.rules.listRules(GUILD)[0]!;
   t.store.db.prepare("UPDATE rules SET rule_json = json_set(rule_json, '$.summary', ?) WHERE id = ?").run("前の説明です。", old.id);
 
   // The same code: only the settings that changed are listed, and no model is asked.
@@ -1020,7 +1020,7 @@ test("a post can carry images drawn in the reply; the dialog shows them and the 
   assert.match(dialogText(dialog), /「今日の式」\(画像1枚\)/);
 
   await planner.handleInteraction(click(plan, "run", "1"));
-  await settle(() => store.getPlan(plan.id)!.status === "succeeded");
+  await settle(() => store.plans.getPlan(plan.id)!.status === "succeeded");
   const options = calls[0]!.options as { body: Record<string, unknown>; files: Array<{ name: string; data: Buffer }> };
   assert.equal(options.body.files, undefined);
   assert.deepEqual(options.body.attachments, [{ id: 0, filename: "formula.png" }]);
@@ -1073,7 +1073,7 @@ test("emojis and stickers are registered from an image made in the reply, edited
   const emoji = await planner.propose({ ...base, drafts: [{ op: "POST /guilds/{guild}/emojis", body: { name: "party_cat", image: "img1" } }], images: { img1: PNG } });
   assert.match(dialogText(replies.find((r) => r.kind === "createMessage")!.body), /絵文字の登録.*:party_cat:/);
   await planner.handleInteraction(click(emoji, "run", "1"));
-  await settle(() => store.getPlan(emoji.id)!.status === "succeeded");
+  await settle(() => store.plans.getPlan(emoji.id)!.status === "succeeded");
   // The image goes inside the JSON body as a data URI, not as an upload.
   const sent = calls.at(-1)!.options as { body: Record<string, unknown>; files?: unknown };
   assert.equal(calls.at(-1)!.path, `/guilds/${GUILD}/emojis`);
@@ -1082,7 +1082,7 @@ test("emojis and stickers are registered from an image made in the reply, edited
 
   const sticker = await planner.propose({ ...base, drafts: [{ op: "POST /guilds/{guild}/stickers", body: { name: "ねこ2", description: "", tags: "😺", file: "img1" } }], images: { img1: PNG } });
   await planner.handleInteraction(click(sticker, "run", "1"));
-  await settle(() => store.getPlan(sticker.id)!.status === "succeeded");
+  await settle(() => store.plans.getPlan(sticker.id)!.status === "succeeded");
   // A sticker is a form: its fields go beside the file.
   const form = calls.at(-1)!.options as { body: Record<string, unknown>; files: Array<{ key: string; name: string }>; appendToFormData?: boolean };
   assert.equal(form.appendToFormData, true);
@@ -1180,8 +1180,8 @@ test("a new version of a command keeps who sees its replies unless the request s
   const own = { ...TEX_RULE, trigger: { ...TEX_RULE.trigger, command: { ...TEX_RULE.trigger.command, visibility: "private" as const } } };
   const first = await t.planner.propose({ ...base, rules: [own] });
   await t.planner.handleInteraction(click(first, "run", "1"));
-  await settle(() => t.store.getPlan(first.id)!.status === "succeeded");
-  const old = t.store.listRules(GUILD)[0]!;
+  await settle(() => t.store.plans.getPlan(first.id)!.status === "succeeded");
+  const old = t.store.rules.listRules(GUILD)[0]!;
 
   const next = await t.planner.propose({ ...base, rules: [{ ...TEX_RULE, replaces: old.id, program: { kind: "js" as const, code: "reply('v2'); return null;" } }] });
   assert.equal(next.rules![0]!.trigger.command!.visibility, "private");
@@ -1222,18 +1222,18 @@ test("a command's dialog starts on the judge's pick for who sees replies, and th
     data: { custom_id: `plan:visibility.r1:${plan.id}:${plan.hash.slice(0, 8)}`, component_type: ComponentType.StringSelect, values: [value] },
   }) as unknown as APIInteraction;
   await t.planner.handleInteraction(pick("3", "public"));
-  assert.equal(t.store.getPlan(plan.id)!.plan.rules![0]!.trigger.command!.visibility, "auto");
+  assert.equal(t.store.plans.getPlan(plan.id)!.plan.rules![0]!.trigger.command!.visibility, "auto");
   await t.planner.handleInteraction(pick("1", "public"));
-  const changed = t.store.getPlan(plan.id)!.plan;
+  const changed = t.store.plans.getPlan(plan.id)!.plan;
   assert.equal(changed.rules![0]!.trigger.command!.visibility, "public");
   assert.notEqual(changed.hash, plan.hash);
   assert.equal(chosen(t.replies.at(-1)!.body), "public");
   // The old buttons no longer work; the redrawn ones do, and register the pick.
   await t.planner.handleInteraction(click(plan, "run", "1"));
-  assert.equal(t.store.getPlan(plan.id)!.status, "pending_approval");
+  assert.equal(t.store.plans.getPlan(plan.id)!.status, "pending_approval");
   await t.planner.handleInteraction(click(changed, "run", "1"));
-  await settle(() => t.store.getPlan(plan.id)!.status === "succeeded");
-  assert.equal(t.store.listRules(GUILD)[0]!.trigger.command!.visibility, "public");
+  await settle(() => t.store.plans.getPlan(plan.id)!.status === "succeeded");
+  assert.equal(t.store.rules.listRules(GUILD)[0]!.trigger.command!.visibility, "public");
 });
 
 // --- Sending neighbouring steps in one request ---------------------------------
@@ -1258,7 +1258,7 @@ test("neighbouring position changes go in one request; other steps are sent alon
   assert.deepEqual(calls[0]!.options!.body, [{ id: "11", position: 0 }, { id: "10", position: 1, parent_id: null }]);
   assert.match(calls[0]!.options!.reason!, /ルール「挨拶」/);
   // Each step is still recorded, and reported as the bot's own write, one by one.
-  assert.deepEqual(store.getSteps(done.plan.id).map((s) => s.state), ["done", "done", "done"]);
+  assert.deepEqual(store.plans.getSteps(done.plan.id).map((s) => s.state), ["done", "done", "done"]);
   assert.deepEqual(written, ["11", "10", "10"]);
 });
 
@@ -1290,11 +1290,11 @@ test("bans with the same message deletion go in one bulk ban, and a user it coul
     ],
   });
   await planner.handleInteraction(modal(plan, "1", confirmPhrase(plan)));
-  await settle(() => store.getPlan(plan.id)!.status === "failed");
+  await settle(() => store.plans.getPlan(plan.id)!.status === "failed");
   assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), [`POST /guilds/${GUILD}/bulk-ban`]);
   assert.deepEqual(calls[0]!.options!.body, { user_ids: ["3", "2"], delete_message_seconds: 0 });
-  assert.deepEqual(store.getSteps(plan.id).map((s) => s.state), ["done", "failed", "pending"]);
-  assert.match(store.getPlan(plan.id)!.reason!, /^1\. BANができませんでした。BANできませんでした。$/);
+  assert.deepEqual(store.plans.getSteps(plan.id).map((s) => s.state), ["done", "failed", "pending"]);
+  assert.match(store.plans.getPlan(plan.id)!.reason!, /^1\. BANができませんでした。BANできませんでした。$/);
 });
 
 test("a step whose result a later step uses is never merged", () => {
@@ -1444,9 +1444,9 @@ test("a Discord error is said by its code in the dialog, and the step keeps Disc
     throw new DiscordAPIError({ code: 30005, message: "Maximum number of guild roles reached (250)" }, 30005, 400, "PUT", "/x", {});
   };
   await planner.handleInteraction(click(plan, "run", "1"));
-  await settle(() => store.getPlan(plan.id)!.status === "failed");
-  assert.equal(store.getPlan(plan.id)!.reason, "2. ロール付与ができませんでした。Discord の上限に達しました。");
-  assert.equal(store.getSteps(plan.id)[1]!.error, "Maximum number of guild roles reached (250)");
+  await settle(() => store.plans.getPlan(plan.id)!.status === "failed");
+  assert.equal(store.plans.getPlan(plan.id)!.reason, "2. ロール付与ができませんでした。Discord の上限に達しました。");
+  assert.equal(store.plans.getSteps(plan.id)[1]!.error, "Maximum number of guild roles reached (250)");
   assert.match(dialogText(replies.at(-1)!.body), /\n　→ Discord の上限に達しました\n/);
   // The step's line already says why, and a started dialog numbers no lines, so the status line says only how far it got.
   assert.match(dialogText(replies.at(-1)!.body), /\n⚠️ 途中で失敗しました\(1\/2件完了\)$/);

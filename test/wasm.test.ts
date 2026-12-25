@@ -220,14 +220,14 @@ test("an uploaded module runs a rule as its owner, pinned to its build; others i
     summary: null,
     limits: DEFAULT_LIMITS,
   });
-  assert.deepEqual(store.getRule(rule.id)!.program, { kind: "wasm", sha256: v1.sha256 });
+  assert.deepEqual(store.rules.getRule(rule.id)!.program, { kind: "wasm", sha256: v1.sha256 });
 
   engine.dispatch("MESSAGE_CREATE", GUILD, { id: "700", channel_id: "10", guild_id: GUILD, content: "hi", author: { id: "3" } });
   await engine.idle();
-  assert.equal(runs.length, 1, JSON.stringify(store.recentRuleRuns(rule.id, 1)));
+  assert.equal(runs.length, 1, JSON.stringify(store.runs.recentRuleRuns(rule.id, 1)));
   assert.equal(runs[0].actorId, "1");
   assert.deepEqual(runs[0].drafts, [step]);
-  assert.deepEqual(store.getRuleState(rule.id), { n: 1 });
+  assert.deepEqual(store.rules.getRuleState(rule.id), { n: 1 });
 
   // A new build under the same name leaves the old one in place while a rule runs it.
   const { module: v2, replaced } = await registry.upload("1", "greeter", printer("{}"));
@@ -358,11 +358,11 @@ test("rules saved before programs were a union read as a JS or a Wasm program", 
   store.close();
   store = new Store(path, key);
   try {
-    assert.deepEqual(store.getRule("js")!.program, { kind: "js", code: "return null" });
-    assert.deepEqual(store.getRule("wasm")!.program, { kind: "wasm", sha256: "ab".repeat(32) });
-    assert.equal("code" in store.getRule("wasm")!, false);
-    assert.deepEqual(store.enabledRuleCode(), ["return null"]);
-    assert.deepEqual(store.wasmInUse(), ["ab".repeat(32)]);
+    assert.deepEqual(store.rules.getRule("js")!.program, { kind: "js", code: "return null" });
+    assert.deepEqual(store.rules.getRule("wasm")!.program, { kind: "wasm", sha256: "ab".repeat(32) });
+    assert.equal("code" in store.rules.getRule("wasm")!, false);
+    assert.deepEqual(store.rules.enabledRuleCode(), ["return null"]);
+    assert.deepEqual(store.rules.wasmInUse(), ["ab".repeat(32)]);
   } finally {
     store.close();
   }

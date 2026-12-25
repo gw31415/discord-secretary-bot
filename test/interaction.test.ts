@@ -80,7 +80,7 @@ test("a press runs as whoever pressed, unless the rule says to run as its owner"
   assert.equal(w.seen.at(-1).actor.userId, "3");
   assert.equal(w.seen.at(-1).eventName, "INTERACTION_CREATE");
   assert.deepEqual(w.responses, [MODAL]);
-  assert.equal(w.store.recentRuleRuns(rule.id, 1)[0]!.outcome, "no_change");
+  assert.equal(w.store.runs.recentRuleRuns(rule.id, 1)[0]!.outcome, "no_change");
 
   // The presser cannot see the staff channel, so a presser rule does not fire there; an owner rule does.
   assert.deepEqual(w.engine.dispatchInteraction(GUILD, press("11", "904"), w.responder), { fired: 0, limited: 0 });

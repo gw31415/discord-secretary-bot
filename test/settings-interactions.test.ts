@@ -47,15 +47,15 @@ test("a press on a control the panel no longer draws gets an answer instead of f
     "この画面は古くなっています。開き直してください。",
     "処理できませんでした。もう一度試してください。",
   ]);
-  assert.equal(f.store.listKeys("1").length, 0);
+  assert.equal(f.store.settings.listKeys("1").length, 0);
 });
 
 test("a chosen model is named as the menus name it", async () => {
   const f = fake();
-  f.store.setApiKey("1", "anthropic", "sk-test");
+  f.store.settings.setApiKey("1", "anthropic", "sk-test");
   const model = selectableModels("anthropic", "response")[0]!;
   await handleInteraction(f.api, f.store, press("llm:model:response:anthropic:0", [`anthropic/${model.id}`]));
   assert.notEqual(model.name, model.id);
   assert.ok(texts(f.updated[0]).includes(`モデルを ${model.name} にしました`));
-  assert.equal(f.store.getSettings("1").response?.model, model.id);
+  assert.equal(f.store.settings.getSettings("1").response?.model, model.id);
 });

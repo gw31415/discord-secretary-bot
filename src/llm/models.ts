@@ -5,7 +5,7 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import { typesafeProvider } from "@earendil-works/pi-ai/providers/typesafe";
 import { zaiProvider } from "@earendil-works/pi-ai/providers/zai";
-import type { ModelRef, Store, UserSettings } from "../db.ts";
+import type { ModelRef, SettingsStore, UserSettings } from "../db.ts";
 
 export const PROVIDERS = {
   anthropic: { label: "Claude API" },
@@ -140,7 +140,7 @@ export function judgeRef<T>(settings: { response: T | null; judge: T | null }): 
   return settings.judge ?? settings.response;
 }
 
-type KeyedSettings = Pick<Store, "getSettings" | "getApiKey">;
+type KeyedSettings = Pick<SettingsStore, "getSettings" | "getApiKey">;
 
 /** The person's chat model that `pick` chooses, with their key for it; null when either is gone. */
 export function chatModelFor(store: KeyedSettings, userId: string, pick: (settings: UserSettings) => ModelRef | null): { model: Model<Api>; apiKey: string; ref: ModelRef } | null {

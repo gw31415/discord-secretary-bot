@@ -4,7 +4,7 @@ import type { ClassifierAnswer, ClassifierQuestion, JsonObject } from "@earendil
 import { Value } from "typebox/value";
 import { budget, isClassifier, judgeModelFor, llm } from "../llm/models.ts";
 import { firstJsonObject } from "./llm-json.ts";
-import type { Store } from "../db.ts";
+import type { SettingsStore } from "../db.ts";
 import type { JudgeModel } from "../llm/models.ts";
 
 // Judgments of any kind (yes/no, picking one of several, scoring on a scale) by
@@ -106,7 +106,7 @@ export const DECIDE_PRELUDE = [
 ].join("\n");
 
 /** A person's judge model (the language model when none is set), or nothing when its key is gone. */
-export function decideFor(store: Pick<Store, "getSettings" | "getApiKey">, userId: string, signal?: AbortSignal): Decide | undefined {
+export function decideFor(store: Pick<SettingsStore, "getSettings" | "getApiKey">, userId: string, signal?: AbortSignal): Decide | undefined {
   const found = judgeModelFor(store, userId);
   if (!found) return undefined;
   const { model, apiKey } = found;

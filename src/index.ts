@@ -36,10 +36,16 @@ import { warmWorkers } from "wasmsandbox";
 const config = loadConfig();
 setRustxng(config.rustxng);
 const store = new Store(config.dbPath, config.masterKey);
+const {
+  settings, meta, plans, runs, timers, bytecode, transaction,
+  log: auditLog, rules: ruleStore, conversations: conversationStore, wasm: wasmStore,
+} = store;
+const commandStores = { meta, rules: ruleStore };
+const interactionStores = { settings, log: auditLog };
 const caches = new GuildCaches();
 const compiler = config.compilerSocket ? compilerForBot(config.compilerSocket) : undefined;
-const wasm = new WasmRegistry(store, compiler);
-setBytecodeCache({ get: (key) => store.getBytecode(key), set: (key, data) => store.setBytecode(key, data), touch: (key) => store.touchBytecode(key) });
+const wasm = new WasmRegistry({ wasm: wasmStore, rules: ruleStore, log: auditLog }, compiler);
+setBytecodeCache({ get: (key) => bytecode.getBytecode(key), set: (key, data) => bytecode.setBytecode(key, data), touch: (key) => bytecode.touchBytecode(key) });
 
 function served(guildId: string | undefined): guildId is string {
   return !!guildId && (config.allowedGuildIds.size === 0 || config.allowedGuildIds.has(guildId));
@@ -61,7 +67,7 @@ const gateway = new WebSocketManager({
 const client = new Client({ rest, gateway });
 
 const presence = new Presence({
-  awakeUntil: (now) => store.awakeUntil(now),
+  awakeUntil: (now) => conversationStore.awakeUntil(now),
   send: async (data) => {
     for (const shardId of await gateway.getShardIds()) await client.updatePresence(shardId, data);
   },
@@ -80,7 +86,7 @@ function log(message: string, error?: unknown): void {
 
 const planner = new Planner({
   api: client.api,
-  store,
+  store: { plans, meta, log: auditLog },
   caches,
   selfId: () => selfId,
   now: () => Date.now(),
@@ -88,7 +94,7 @@ const planner = new Planner({
   revise: (input) => conversations.revise(input),
   // The actor's own response model and key, as for their conversation.
   summarize: async (code, actorId) => {
-    const found = chatModelFor(store, actorId, (s) => s.response);
+    const found = chatModelFor(settings, actorId, (s) => s.response);
     if (!found) return null;
     return summarizeCode({ model: found.model, apiKey: found.apiKey, code });
   },
@@ -128,7 +134,7 @@ function syncCommands(guildId: string): void {
     guildId,
     setTimeout(() => {
       commandSyncs.delete(guildId);
-      registerCommands(client.api, store, config.applicationId, guildId)
+      registerCommands(client.api, commandStores, config.applicationId, guildId)
         .then((changed) => changed && log(`${guildId}: ルールの変更に合わせてギルドコマンドを登録し直しました`))
         .catch((e) => log(`${guildId}: ギルドコマンドの登録に失敗`, e));
     }, 2_000),
@@ -136,7 +142,7 @@ function syncCommands(guildId: string): void {
 }
 
 const engine = new RuleEngine({
-  store,
+  store: { rules: ruleStore, runs, timers, meta, log: auditLog, transaction },
   caches,
   guildIds: () => caches.ids(),
   planner,
@@ -146,16 +152,19 @@ const engine = new RuleEngine({
   // 404 when they are not in it; any failure counts as not in it.
   threadMember: (threadId, userId) => rest.get(`/channels/${threadId}/thread-members/${userId}`).then(() => true, () => false),
   notifyOwner: sendDm,
-  decide: (userId) => decideFor(store, userId),
+  decide: (userId) => decideFor(settings, userId),
   wasm,
   onRulesChanged: syncCommands,
   guildName: (guildId) => caches.get(guildId)?.name ?? undefined,
   log,
 });
-const admin = new RuleAdmin({ store, caches, selfId: () => selfId, now: () => Date.now(), onChange: syncCommands });
+const admin = new RuleAdmin({
+  store: { rules: ruleStore, runs, plans, meta, log: auditLog },
+  caches, selfId: () => selfId, now: () => Date.now(), onChange: syncCommands,
+});
 const rules = new RuleService({
   api: client.api,
-  store,
+  store: { rules: ruleStore, runs, timers, meta, log: auditLog },
   caches,
   admin,
   engine,
@@ -164,17 +173,17 @@ const rules = new RuleService({
   now: () => Date.now(),
   log,
   summarize: async (code, ownerId, trigger, language) => {
-    const found = chatModelFor(store, ownerId, (s) => s.response);
+    const found = chatModelFor(settings, ownerId, (s) => s.response);
     if (!found) return null;
     return summarizeCode({ model: found.model, apiKey: found.apiKey, code, subject: { kind: "rule", trigger }, ...(language ? { language } : {}) });
   },
   describeChanges: async (before, after, ownerId, trigger, language) => {
-    const found = chatModelFor(store, ownerId, (s) => s.response);
+    const found = chatModelFor(settings, ownerId, (s) => s.response);
     if (!found) return null;
     return describeChanges({ model: found.model, apiKey: found.apiKey, before, after, trigger, ...(language ? { language } : {}) });
   },
   visibilityScore: async ({ userId, command, options, reply, images, steps }) => {
-    const found = judgeModelFor(store, userId);
+    const found = judgeModelFor(settings, userId);
     if (!found) return null;
     return publicReplyScore({ model: found.model, apiKey: found.apiKey, command, options, reply, images, steps, signal: AbortSignal.timeout(10_000) });
   },
@@ -184,7 +193,7 @@ const widenPrompts = new WidenPrompts(client.api);
 const wasmPanel = new WasmPanel({ api: client.api, registry: wasm, log });
 
 const conversations = new Conversations({
-  store,
+  store: { settings, meta, log: auditLog, conversations: conversationStore },
   selfId: () => selfId,
   botName: () => botName,
   now: () => Date.now(),
@@ -250,7 +259,7 @@ client.once(GatewayDispatchEvents.Ready, ({ data }) => {
   selfId = data.user.id;
   botName = data.user.global_name ?? data.user.username;
   log(`${data.user.username} としてログインしました(参加サーバー ${data.guilds.length} 件)`);
-  registerGlobalCommands(client.api, store, config.applicationId)
+  registerGlobalCommands(client.api, { meta }, config.applicationId)
     .then((changed) => log(changed ? "グローバルコマンドを登録しました" : "グローバルコマンドは変更なし"))
     .catch((e) => log("グローバルコマンドの登録に失敗", e));
 });
@@ -263,7 +272,7 @@ client.on(GatewayDispatchEvents.GuildCreate, async ({ data, api }) => {
   }
   const cache = caches.load(data);
   try {
-    const changed = await registerCommands(api, store, config.applicationId, data.id);
+    const changed = await registerCommands(api, commandStores, config.applicationId, data.id);
     log(`${data.name}: ${changed ? "ギルドコマンドを登録しました" : "ギルドコマンドは変更なし"}`);
   } catch (e) {
     log(`${data.name}: ギルドコマンドの登録に失敗`, e);
@@ -379,7 +388,7 @@ client.on(GatewayDispatchEvents.InteractionCreate, async ({ data, api }) => {
     if (await rules.handleInteraction(data)) return;
     if (await wasmPanel.handleInteraction(data)) return;
     if (await rules.handleRuleInteraction(data)) return;
-    await handleInteraction(api, store, data);
+    await handleInteraction(api, interactionStores, data);
   } catch (e) {
     log("インタラクションの処理に失敗", e);
     // Discord refuses a second answer, so this reaches the presser only when nothing answered yet.
@@ -400,8 +409,8 @@ const sweeper = setInterval(() => {
 // Retention is counted in days, so deleting old rows hourly is enough.
 const pruneOld = () => {
   planner.pruneSnapshots();
-  store.deleteRuleRunsBefore(new Date(Date.now() - SNAPSHOT_RETENTION_MS));
-  store.deleteBytecodeBefore(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000));
+  runs.deleteRuleRunsBefore(new Date(Date.now() - SNAPSHOT_RETENTION_MS));
+  bytecode.deleteBytecodeBefore(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000));
 };
 pruneOld();
 const pruner = setInterval(pruneOld, 60 * 60_000);
@@ -424,11 +433,11 @@ process.on("SIGTERM", () => void shutdown("SIGTERM"));
 // as bytecode across restarts) and every uploaded module an enabled rule runs.
 await precompileJsEngine().catch((e) => log("JSエンジンのコンパイルに失敗", e));
 // With nothing for rules to run, the threads wait for the first run instead.
-if (store.enabledRuleCode().length + store.wasmInUse().length > 0) warmWorkers();
+if (ruleStore.enabledRuleCode().length + ruleStore.wasmInUse().length > 0) warmWorkers();
 void warmJsEngine();
 {
   let compiled = 0;
-  for (const code of store.enabledRuleCode()) {
+  for (const code of ruleStore.enabledRuleCode()) {
     try {
       if (await precompileJs(code)) compiled++;
     } catch (e) {
