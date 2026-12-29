@@ -451,3 +451,19 @@ test("settings, conversations, metadata and audit writes share one transaction",
     store.close();
   }
 });
+
+test("settings statements read fresh rows and bind the current user on every call", () => {
+  const db = new Store(":memory:", master);
+  try {
+    const settings = db.settings;
+    settings.setReadScope("a", "always");
+    settings.setReadScope("b", "ask");
+    assert.equal(settings.getSettings("a").readScope, "always");
+    assert.equal(settings.getSettings("b").readScope, "ask");
+    db.db.prepare("UPDATE user_settings SET read_scope = ? WHERE user_id = ?").run("ask", "a");
+    assert.equal(settings.getSettings("a").readScope, "ask");
+    assert.equal(settings.getSettings("c").readScope, "ask");
+  } finally {
+    db.close();
+  }
+});
