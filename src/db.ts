@@ -308,7 +308,7 @@ export class Store {
   // --- Model settings -----------------------------------------------------
 
   getSettings(userId: string): UserSettings {
-    const row = this.db.prepare("SELECT * FROM user_settings WHERE user_id = ?").get(userId) as Record<string, string | null> | undefined;
+    const row = this.#stmt("SELECT * FROM user_settings WHERE user_id = ?").get(userId) as Record<string, string | null> | undefined;
     const ref = (role: ModelRole): ModelRef | null => {
       const [providerCol, modelCol] = MODEL_COLUMNS[role];
       const provider = row?.[providerCol];
@@ -323,24 +323,23 @@ export class Store {
   }
 
   #ensureSettingsRow(userId: string): void {
-    this.db.prepare("INSERT INTO user_settings (user_id) VALUES (?) ON CONFLICT(user_id) DO NOTHING").run(userId);
+    this.#stmt("INSERT INTO user_settings (user_id) VALUES (?) ON CONFLICT(user_id) DO NOTHING").run(userId);
   }
 
   setReadScope(userId: string, scope: ReadScopeSetting): void {
     this.#ensureSettingsRow(userId);
-    this.db.prepare("UPDATE user_settings SET read_scope = ? WHERE user_id = ?").run(scope, userId);
+    this.#stmt("UPDATE user_settings SET read_scope = ? WHERE user_id = ?").run(scope, userId);
   }
 
   setWebTool(userId: string, tool: WebTool): void {
     this.#ensureSettingsRow(userId);
-    this.db.prepare("UPDATE user_settings SET web_tool = ? WHERE user_id = ?").run(tool, userId);
+    this.#stmt("UPDATE user_settings SET web_tool = ? WHERE user_id = ?").run(tool, userId);
   }
 
   setModel(userId: string, role: ModelRole, ref: ModelRef | null): void {
     const [providerCol, modelCol] = MODEL_COLUMNS[role];
     this.#ensureSettingsRow(userId);
-    this.db
-      .prepare(`UPDATE user_settings SET ${providerCol} = ?, ${modelCol} = ? WHERE user_id = ?`)
+    this.#stmt(`UPDATE user_settings SET ${providerCol} = ?, ${modelCol} = ? WHERE user_id = ?`)
       .run(ref?.provider ?? null, ref?.model ?? null, userId);
   }
 

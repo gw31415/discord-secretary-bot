@@ -35,27 +35,43 @@ async function readDocs(dir: URL): Promise<Doc[]> {
   return Promise.all(
     names.map(async (f) => {
       const body = await readFile(new URL(f, dir), "utf8");
-      return { name: f.slice(0, -3), title: headings(body)[0]?.title ?? f, body };
+      const doc = { name: f.slice(0, -3), title: f, body };
+      doc.title = parseDoc(doc).headings[0]?.title ?? f;
+      return doc;
     }),
   );
 }
 
-function headings(body: string): Heading[] {
+interface ParsedDoc {
+  body: string;
+  lines: string[];
+  headings: Heading[];
+  lower?: string[];
+}
+
+const parsed = new WeakMap<Doc, ParsedDoc>();
+
+function parseDoc(doc: Doc): ParsedDoc {
+  const cached = parsed.get(doc);
+  if (cached && cached.body === doc.body) return cached;
+  const lines = doc.body.split("\n");
   const out: Heading[] = [];
   let fenced = false;
-  body.split("\n").forEach((l, line) => {
+  lines.forEach((l, line) => {
     if (l.startsWith("```")) fenced = !fenced;
     const m = !fenced && /^(#{1,6})\s+(.+?)\s*$/.exec(l);
     if (m) out.push({ level: m[1]!.length, title: m[2]!, line });
   });
-  return out;
+  const result = { body: doc.body, lines, headings: out };
+  parsed.set(doc, result);
+  return result;
 }
 
 /** The list of documents with their headings, for choosing what to read. */
 export function docsIndex(docs: Doc[]): string {
   return docs
     .map((d) => {
-      const sections = headings(d.body)
+      const sections = parseDoc(d).headings
         .filter((h) => h.level >= 2)
         .map((h) => `${"  ".repeat(h.level - 2)}- ${h.title}`);
       return [`${d.name}: ${d.title}`, ...sections].join("\n");
@@ -67,12 +83,12 @@ export function docsIndex(docs: Doc[]): string {
 export function readDoc(docs: Doc[], name: string, section?: string): string {
   const doc = findDoc(docs, name);
   if (!section) return doc.body;
-  const all = headings(doc.body);
+  const { lines, headings: all } = parseDoc(doc);
   const wanted = section.replace(/^#+\s*/, "").trim();
   const start = all.find((h) => h.title === wanted) ?? all.find((h) => h.title.includes(wanted));
   if (!start) throw new Error(`${doc.name} に見出し「${wanted}」はありません(${all.filter((h) => h.level >= 2).map((h) => h.title).join("、")})`);
   const end = all.find((h) => h.line > start.line && h.level <= start.level);
-  return doc.body.split("\n").slice(start.line, end?.line).join("\n").trim();
+  return lines.slice(start.line, end?.line).join("\n").trim();
 }
 
 function findDoc(docs: Doc[], name: string): Doc {
@@ -87,15 +103,22 @@ export function searchDocs(docs: Doc[], query: string, name?: string, limit = 30
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) throw new Error("query が空です");
   const hits: string[] = [];
+  let count = 0;
   for (const d of docs) {
-    const hs = headings(d.body);
-    d.body.split("\n").forEach((l, line) => {
-      const lower = l.toLowerCase();
-      if (!words.every((w) => lower.includes(w))) return;
-      const under = hs.filter((h) => h.line <= line).at(-1);
-      hits.push(`${d.name}${under && under.level >= 2 ? ` > ${under.title}` : ""}: ${l.trim()}`);
-    });
+    const data = parseDoc(d);
+    const { lines, headings } = data;
+    const lower = data.lower ??= lines.map((line) => line.toLowerCase());
+    let next = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (!words.every((w) => lower[i]!.includes(w))) continue;
+      // Still count all matching lines for the summary, but format only the ones shown.
+      count++;
+      if (limit >= 0 && count > limit) continue;
+      while (next < headings.length && headings[next]!.line <= i) next++;
+      const under = headings[next - 1];
+      hits.push(`${d.name}${under && under.level >= 2 ? ` > ${under.title}` : ""}: ${lines[i]!.trim()}`);
+    }
   }
-  if (hits.length === 0) return "見つかりませんでした。言葉を変えるか、doc を省いて目次を見てください。";
-  return hits.slice(0, limit).join("\n") + (hits.length > limit ? `\n…ほか${hits.length - limit}件` : "");
+  if (count === 0) return "見つかりませんでした。言葉を変えるか、doc を省いて目次を見てください。";
+  return hits.slice(0, limit).join("\n") + (count > limit ? `\n…ほか${count - limit}件` : "");
 }

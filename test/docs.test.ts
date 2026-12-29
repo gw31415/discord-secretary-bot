@@ -41,3 +41,15 @@ test("the agent has read_docs", async () => {
   assert.match(await out({ doc: "rules", section: "コマンド" }), /^## コマンド/);
   assert.match(await out({ query: "secretary.call" }), /^wasm > /m);
 });
+
+test("search counts hidden matches, skips fenced headings and reparses changed documents", () => {
+  const doc = { name: "a", title: "A", body: "# A\n## One\n```\n## Code\n```\nMATCH\n## Two\nmatch" };
+  assert.equal(searchDocs([doc], "match", undefined, 1), "a > One: MATCH\n…ほか1件");
+  assert.equal(searchDocs([doc], "match", undefined, 0), "\n…ほか2件");
+  assert.equal(searchDocs([doc], "match"), "a > One: MATCH\na > Two: match");
+  doc.body = "# A\n## New\nupdated";
+  assert.match(searchDocs([doc], "match"), /見つかりませんでした/);
+  assert.equal(searchDocs([doc], "updated"), "a > New: updated");
+  assert.equal(readDoc([doc], "a", "New"), "## New\nupdated");
+  assert.equal(docsIndex([doc]), "a: A\n- New");
+});

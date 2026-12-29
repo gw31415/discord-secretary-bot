@@ -427,3 +427,19 @@ test("the settings pages say each thing once, name models rather than ids, and k
   assert.deepEqual(buttons(home).map((b) => b.label), ["APIキー", "モデル", "ハーネス", "ルール", "コマンド", "Wasm"]);
   assert.doesNotMatch(homeText, /設定は済んで/);
 });
+
+test("settings statements read fresh rows and bind the current user on every call", () => {
+  const db = new Store(":memory:", master);
+  try {
+    const settings = db;
+    settings.setReadScope("a", "always");
+    settings.setReadScope("b", "ask");
+    assert.equal(settings.getSettings("a").readScope, "always");
+    assert.equal(settings.getSettings("b").readScope, "ask");
+    db.db.prepare("UPDATE user_settings SET read_scope = ? WHERE user_id = ?").run("ask", "a");
+    assert.equal(settings.getSettings("a").readScope, "ask");
+    assert.equal(settings.getSettings("c").readScope, "ask");
+  } finally {
+    db.close();
+  }
+});
